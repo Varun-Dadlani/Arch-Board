@@ -1,0 +1,7 @@
+# Architecture Connections
+
+{% for connection in connections %}
+- `{{ connection.source_name }}` -> `{{ connection.target_name }}` ({{ connection.protocol }})
+{% else %}
+- No connections are defined.
+{% endfor %}

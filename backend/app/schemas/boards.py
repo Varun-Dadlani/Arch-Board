@@ -29,6 +29,10 @@ class BoilerplateRead(BaseModel):
     project_name: str
     technologies: list[str]
     files: dict[str, Any]
+    plan: dict[str, Any] = Field(default_factory=dict)
+    diagnostics: list[dict[str, Any]] = Field(default_factory=list)
+    generation_version: str = "1"
+    validation: dict[str, Any] = Field(default_factory=dict)
 
 
 class BoilerplateCreate(BaseModel):

@@ -3,69 +3,162 @@ import json
 import zipfile
 from typing import Any
 
+from app.architecture import normalize_architecture, normalize_project_name
+from app.generation import TemplateEngine, VirtualFileSystem
+from app.generator_registry import GenerationContext, build_default_registry
+from app.planning import create_generation_plan
+from app.validation import validate_generated_project
+
+
+TEMPLATES = TemplateEngine()
+
 
 def _technologies(document: dict[str, Any]) -> set[str]:
-    return {
-        node.get("data", {}).get("technology")
-        for node in document.get("nodes", [])
-        if node.get("data", {}).get("technology")
-    }
+    return set(normalize_architecture(document).technologies)
 
 
 def generate_boilerplate(name: str, document: dict[str, Any]) -> dict[str, Any]:
-    technologies = _technologies(document)
-    project_name = name or "architecture-starter"
-    files: dict[str, Any] = {
-        "README.md": f"# {project_name}\n\nGenerated starter project from ARCH-BOARD.\n",
+    project_name = normalize_project_name(name)
+    architecture = normalize_architecture(document)
+    plan = create_generation_plan(architecture)
+    blocking_errors = [
+        diagnostic for diagnostic in plan.diagnostics
+        if diagnostic.severity == "error"
+    ]
+    if blocking_errors:
+        details = "; ".join(
+            f"{diagnostic.code}: {diagnostic.message}"
+            for diagnostic in blocking_errors
+        )
+        raise ValueError(details)
+    technologies = set(architecture.technologies)
+    files = VirtualFileSystem()
+    files.update({
+        "README.md": TEMPLATES.render(
+            "README.md.jinja2",
+            project_name=project_name,
+            technologies=sorted(technologies),
+        ),
         ".gitignore": "__pycache__/\n.env\nnode_modules/\n",
+    })
+    context = GenerationContext(project_name=project_name, architecture=architecture, files=files)
+    build_default_registry().generate(context)
+
+    component_by_id = {
+        component.id: component
+        for component in architecture.components
     }
+    connection_details = [
+        {
+            "source_id": connection.source_id,
+            "source_name": component_by_id[connection.source_id].name,
+            "target_id": connection.target_id,
+            "target_name": component_by_id[connection.target_id].name,
+            "protocol": connection.protocol.value,
+        }
+        for connection in architecture.connections
+    ]
 
-    if "react" in technologies:
-        files["frontend/src/App.jsx"] = """import './styles.css'\n\nexport default function App() {\n  return <main><h1>Architecture starter</h1></main>\n}\n"""
-        files["frontend/package.json"] = """{\n  \"private\": true,\n  \"scripts\": {\"dev\": \"vite\"},\n  \"dependencies\": {\"@vitejs/plugin-react\": \"latest\", \"vite\": \"latest\", \"react\": \"latest\", \"react-dom\": \"latest\"}\n}\n"""
+    if connection_details:
+        files["architecture-connections.json"] = {
+            "connections": connection_details,
+        }
+        files.write_text(
+            "architecture/connections.md",
+            TEMPLATES.render(
+                "connections.md.jinja2",
+                connections=connection_details,
+            ),
+        )
 
-    if "angular" in technologies:
-        files["frontend/src/app/app.component.ts"] = """import { Component } from '@angular/core';\n\n@Component({\n  selector: 'app-root',\n  template: '<main><h1>Architecture starter</h1></main>',\n})\nexport class AppComponent {}\n"""
-        files["frontend/package.json"] = """{\n  \"private\": true,\n  \"scripts\": {\"start\": \"ng serve\"},\n  \"dependencies\": {\"@angular/core\": \"latest\", \"@angular/platform-browser\": \"latest\"},\n  \"devDependencies\": {\"@angular/cli\": \"latest\", \"typescript\": \"latest\"}\n}\n"""
+    frontend_technologies = {
+        component.technology
+        for component in architecture.components
+        if component.kind.value == "frontend"
+    }
+    backend_ids = {
+        component.id
+        for component in architecture.components
+        if component.kind.value == "backend"
+    }
+    frontend_connected_to_backend = any(
+        component_by_id[connection.source_id].kind.value == "frontend"
+        and connection.target_id in backend_ids
+        for connection in architecture.connections
+        if connection.source_id in component_by_id
+    )
+    if frontend_technologies and frontend_connected_to_backend:
+        files.write_text(
+            "frontend/src/api.js",
+            TEMPLATES.render("frontend-api.js.jinja2"),
+        )
 
-    if "vue" in technologies:
-        files["frontend/src/App.vue"] = """<script setup>\n</script>\n\n<template>\n  <main><h1>Architecture starter</h1></main>\n</template>\n"""
-        files["frontend/package.json"] = """{\n  \"private\": true,\n  \"scripts\": {\"dev\": \"vite\"},\n  \"dependencies\": {\"vue\": \"latest\", \"vite\": \"latest\", \"@vitejs/plugin-vue\": \"latest\"}\n}\n"""
+    databases = sorted(
+        technology
+        for technology in technologies
+        if technology in {"postgresql", "mysql", "mongodb"}
+    )
+    context.files.write_text(
+        ".env.example",
+        TEMPLATES.render(
+            "env.example.jinja2",
+            has_database=bool(databases),
+            database=databases[0] if databases else "",
+            has_object_storage="object-storage" in technologies,
+            project_name=project_name,
+        ),
+    )
+    if frontend_technologies and frontend_connected_to_backend:
+        context.files.append_text(".env.example", "VITE_API_URL=http://localhost:8000\n")
 
-    if "fastapi" in technologies:
-        files["backend/app/main.py"] = """from fastapi import FastAPI\n\napp = FastAPI(title=\"Architecture starter\")\n\n@app.get(\"/health\")\ndef health() -> dict[str, str]:\n    return {\"status\": \"ok\"}\n"""
-        files["backend/requirements.txt"] = "fastapi\nuvicorn[standard]\n"
-    elif "django" in technologies:
-        files["backend/manage.py"] = """#!/usr/bin/env python\nimport os\n\nif __name__ == '__main__':\n    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')\n    from django.core.management import execute_from_command_line\n    execute_from_command_line()\n"""
-        files["backend/requirements.txt"] = "Django\ndjango-cors-headers\n"
-        files["backend/config/settings.py"] = """SECRET_KEY = 'change-me-in-env'\nDEBUG = True\nROOT_URLCONF = 'config.urls'\n"""
-    elif "spring-boot" in technologies:
-        files["backend/src/main/java/com/example/Application.java"] = """package com.example;\n\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n\n@SpringBootApplication\npublic class Application {\n    public static void main(String[] args) {\n        SpringApplication.run(Application.class, args);\n    }\n}\n"""
-        files["backend/pom.xml"] = """<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.example</groupId><artifactId>architecture-starter</artifactId><version>0.0.1</version>\n  <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.4.0</version></parent>\n  <dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>\n</project>\n"""
-    elif "express" in technologies:
-        files["backend/server.js"] = """const express = require('express')\n\nconst app = express()\napp.get('/health', (_request, response) => response.json({ status: 'ok' }))\napp.listen(3000, () => console.log('API listening on 3000'))\n"""
-        files["backend/package.json"] = """{\n  \"private\": true,\n  \"scripts\": {\"start\": \"node server.js\"},\n  \"dependencies\": {\"express\": \"latest\"}\n}\n"""
+    backend_integrations = []
+    for connection in architecture.connections:
+        source = component_by_id.get(connection.source_id)
+        target = component_by_id.get(connection.target_id)
+        if source and target and source.kind.value == "backend":
+            integration_defaults = {
+                "postgresql": ("POSTGRESQL_DATABASE_URL", "postgresql://localhost:5432/app"),
+                "mysql": ("MYSQL_DATABASE_URL", "mysql://localhost:3306/app"),
+                "mongodb": ("MONGODB_DATABASE_URL", "mongodb://localhost:27017/app"),
+                "redis": ("REDIS_URL", "redis://localhost:6379"),
+                "rabbitmq": ("RABBITMQ_URL", "amqp://localhost:5672"),
+                "object-storage": ("OBJECT_STORAGE_BUCKET", "architecture-starter"),
+            }
+            integration = integration_defaults.get(target.technology or "")
+            if integration:
+                variable, default = integration
+                if not any(item["variable"] == variable for item in backend_integrations):
+                    backend_integrations.append({"variable": variable, "default": default})
 
-    database = next((value for value in ("postgresql", "mysql", "mongodb") if value in technologies), None)
-    if database:
-        database_image = {"postgresql": "postgres:16", "mysql": "mysql:8", "mongodb": "mongo:7"}[database]
-        database_port = {"postgresql": "5432", "mysql": "3306", "mongodb": "27017"}[database]
-        files[".env.example"] = f"DATABASE_URL=<{database}-connection-string>\n"
-        files["docker-compose.yml"] = f"""services:\n  database:\n    image: {database_image}\n    ports:\n      - \"{database_port}:{database_port}\"\n"""
-
-    if "redis" in technologies:
-        files["infra/redis.md"] = "# Redis\n\nUse Redis for caching, sessions, or realtime fan-out.\n"
-
-    if "rabbitmq" in technologies:
-        files["infra/rabbitmq.md"] = "# RabbitMQ\n\nUse RabbitMQ for asynchronous events and background jobs.\n"
-        files["docker-compose.rabbitmq.yml"] = """services:\n  rabbitmq:\n    image: rabbitmq:3-management\n    ports:\n      - \"5672:5672\"\n      - \"15672:15672\"\n"""
-
-    if "object-storage" in technologies:
-        files["infra/object-storage.md"] = "# Object Storage\n\nConfigure a bucket and credentials through environment variables.\n"
-        files[".env.example"] = files.get(".env.example", "") + "OBJECT_STORAGE_BUCKET=architecture-starter\n"
+    if backend_integrations:
+        context.files.write_text(
+            "backend/app/integrations.py",
+            TEMPLATES.render(
+                "backend-integrations.py.jinja2",
+                integrations=backend_integrations,
+            ),
+        )
+        for integration in backend_integrations:
+            context.files.append_text(
+                ".env.example",
+                f'{integration["variable"]}={integration["default"]}\n',
+            )
 
     files["architecture.json"] = document
-    return {"project_name": project_name, "technologies": sorted(technologies), "files": files}
+    validation = validate_generated_project(files, technologies)
+    return {
+        "project_name": project_name,
+        "technologies": sorted(technologies),
+        "files": files.to_dict(),
+        "plan": plan.to_dict(),
+        "diagnostics": [diagnostic.to_dict() for diagnostic in plan.diagnostics],
+        "generation_version": "2",
+        "validation": {
+            "file_count": validation.file_count,
+            "total_bytes": validation.total_bytes,
+            "files": list(validation.files),
+        },
+    }
 
 
 def create_boilerplate_zip(name: str, document: dict[str, Any]) -> tuple[str, io.BytesIO]:
@@ -75,6 +168,10 @@ def create_boilerplate_zip(name: str, document: dict[str, Any]) -> tuple[str, io
         for path, content in bundle["files"].items():
             if isinstance(content, (dict, list)):
                 content = json.dumps(content, indent=2) + "\n"
-            output.writestr(f"{bundle['project_name']}/{path}", content)
+            entry_name = f"{bundle['project_name']}/{path}"
+            info = zipfile.ZipInfo(entry_name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            output.writestr(info, content)
     archive.seek(0)
     return bundle["project_name"], archive

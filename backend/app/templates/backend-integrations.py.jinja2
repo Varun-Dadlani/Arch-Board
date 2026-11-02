@@ -1,0 +1,5 @@
+from os import getenv
+
+{% for integration in integrations %}
+{{ integration.variable }} = getenv("{{ integration.variable }}", "{{ integration.default }}")
+{% endfor %}

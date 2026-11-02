@@ -1,0 +1,8 @@
+from fastapi import FastAPI
+
+app = FastAPI(title={{ project_name | tojson }})
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}

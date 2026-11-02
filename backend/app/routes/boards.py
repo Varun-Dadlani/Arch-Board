@@ -145,7 +145,10 @@ async def create_boilerplate(
     )
     if not board_member or board_member.role not in {"owner", "editor"}:
         raise HTTPException(status_code=403, detail="Access denied")
-    return generate_boilerplate(payload.name or board.name, payload.document or board.document)
+    try:
+        return generate_boilerplate(payload.name or board.name, payload.document or board.document)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=f"Invalid architecture document: {error}") from error
 
 
 @router.post("/boards/{board_id}/boilerplate/download")
@@ -166,7 +169,10 @@ async def download_boilerplate(
     is_viewer = board_member.role == "viewer"
     document = board.document if is_viewer else payload.document or board.document
     project_name = board.name if is_viewer else payload.name or board.name
-    project_name, archive = create_boilerplate_zip(project_name, document)
+    try:
+        project_name, archive = create_boilerplate_zip(project_name, document)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=f"Invalid architecture document: {error}") from error
     return StreamingResponse(
         archive,
         media_type="application/zip",
