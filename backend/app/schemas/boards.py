@@ -28,6 +28,7 @@ class BoardRead(BaseModel):
 class BoilerplateRead(BaseModel):
     project_name: str
     technologies: list[str]
+    entities: list[dict[str, Any]] = Field(default_factory=list)
     files: dict[str, Any]
     plan: dict[str, Any] = Field(default_factory=dict)
     diagnostics: list[dict[str, Any]] = Field(default_factory=list)

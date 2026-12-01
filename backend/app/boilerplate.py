@@ -4,9 +4,17 @@ import zipfile
 from typing import Any
 
 from app.architecture import normalize_architecture, normalize_project_name
+from app.entity_codegen import (
+    generate_django_entity_files,
+    generate_express_entity_files,
+    generate_fastapi_entity_files,
+    generate_entity_client,
+    generate_spring_entity_files,
+    normalize_entities,
+)
 from app.generation import TemplateEngine, VirtualFileSystem
 from app.generator_registry import GenerationContext, build_default_registry
-from app.planning import create_generation_plan
+from app.planning import Diagnostic, GenerationOperation, GenerationPlan, create_generation_plan
 from app.validation import validate_generated_project
 
 
@@ -20,7 +28,38 @@ def _technologies(document: dict[str, Any]) -> set[str]:
 def generate_boilerplate(name: str, document: dict[str, Any]) -> dict[str, Any]:
     project_name = normalize_project_name(name)
     architecture = normalize_architecture(document)
-    plan = create_generation_plan(architecture)
+    entities = normalize_entities(document.get("entities", []))
+    base_plan = create_generation_plan(architecture)
+    operations = list(base_plan.operations)
+    diagnostics = list(base_plan.diagnostics)
+    backend_technologies = architecture.technologies & {"fastapi", "django", "express", "spring-boot"}
+    if entities:
+        if backend_technologies:
+            backend = next((technology for technology in ("fastapi", "django", "express", "spring-boot") if technology in backend_technologies), "fastapi")
+            operations.append(GenerationOperation(
+                action="generate_entity_crud",
+                technology=backend,
+                node_ids=(),
+            ))
+            if "mongodb" in architecture.technologies and not ({"postgresql", "mysql"} & architecture.technologies):
+                diagnostics.append(Diagnostic(
+                    severity="error",
+                    code="UNSUPPORTED_ENTITY_DATABASE",
+                    message="Generated entity CRUD supports SQLite by default, PostgreSQL, or MySQL; MongoDB entity persistence is not supported yet.",
+                ))
+        elif any(component.kind.value == "backend" for component in architecture.components):
+            diagnostics.append(Diagnostic(
+                severity="warning",
+                code="ENTITY_CRUD_UNSUPPORTED_BACKEND",
+                message="The entity schema will be included, but generated CRUD code requires FastAPI, Django, Express, or Spring Boot.",
+            ))
+        else:
+            diagnostics.append(Diagnostic(
+                severity="warning",
+                code="ENTITY_CRUD_REQUIRES_BACKEND",
+                message="The entity schema will be included, but add a FastAPI, Django, Express, or Spring Boot backend to generate CRUD code.",
+            ))
+    plan = GenerationPlan(tuple(operations), tuple(diagnostics))
     blocking_errors = [
         diagnostic for diagnostic in plan.diagnostics
         if diagnostic.severity == "error"
@@ -39,10 +78,62 @@ def generate_boilerplate(name: str, document: dict[str, Any]) -> dict[str, Any]:
             project_name=project_name,
             technologies=sorted(technologies),
         ),
-        ".gitignore": "__pycache__/\n.env\nnode_modules/\n",
+        ".gitignore": "__pycache__/\n.env\nnode_modules/\n.venv/\n*.db\n",
     })
     context = GenerationContext(project_name=project_name, architecture=architecture, files=files)
     build_default_registry().generate(context)
+
+    if entities:
+        files["data-model.json"] = {"entities": entities}
+        files.write_text(
+            "DATA_MODEL.md",
+            "# Application data model\n\n" + "\n".join(
+                f"## {entity['name']}\n\n" +
+                "| Field | Type | Required | Unique |\n|---|---|---:|---:|\n" +
+                "\n".join(
+                    f"| `{field['name']}` | {field['type']} | {'Yes' if field['required'] else 'No'} | {'Yes' if field['unique'] else 'No'} |"
+                    for field in entity["fields"]
+                ) + "\n\n**Operations:** " + ", ".join(
+                    operation.upper() for operation, enabled in entity["operations"].items() if enabled
+                ) + "."
+                for entity in entities
+            ) + "\n",
+        )
+        if backend_technologies:
+            selected_backend = next(technology for technology in ("fastapi", "django", "express", "spring-boot") if technology in backend_technologies)
+            selected_database = next(
+                (technology for technology in ("postgresql", "mysql") if technology in architecture.technologies),
+                None,
+            )
+            if selected_backend == "fastapi":
+                generate_fastapi_entity_files(files, entities, selected_database)
+            elif selected_backend == "django":
+                generate_django_entity_files(files, entities, selected_database)
+            elif selected_backend == "express":
+                generate_express_entity_files(files, entities, selected_database)
+            else:
+                generate_spring_entity_files(files, entities, selected_database)
+            generate_entity_client(files, entities, base_url="http://localhost:3000" if selected_backend == "express" else "http://localhost:8080" if selected_backend == "spring-boot" else "http://localhost:8000")
+            files.append_text(
+                "README.md",
+                "\n## Generated entity API\n\n"
+                "Entity CRUD routes are served under `/api`. "
+                "Each entity gets an integer `id`; configured fields become database columns and request/response fields. "
+                "Only the selected operations are generated; updates use PATCH.\n\n"
+                + ("FastAPI provides interactive API documentation at `/docs`. From the project root, copy `.env.example` to `.env`, install dependencies with `pip install -r backend/requirements.txt`, and run `uvicorn app.main:app --reload` from `backend`.\n\n" if selected_backend == "fastapi" else
+                   "Django serves the generated endpoints from `backend`; run `python manage.py makemigrations app`, `python manage.py migrate`, and `python manage.py runserver` there.\n\n" if selected_backend == "django" else
+                   "Express uses Sequelize. Run `npm install` and `npm start` from `backend`; SQLite is used by default, or configure `DATABASE_URL` for PostgreSQL or MySQL.\n\n" if selected_backend == "express" else
+                   "Spring Boot uses Spring Data JPA. Run `mvn spring-boot:run` from `backend`; H2 is used by default, or configure `DATABASE_URL`, `DATABASE_USERNAME`, and `DATABASE_PASSWORD` for PostgreSQL or MySQL.\n\n")
+                + ("SQLite is used by default. PostgreSQL and MySQL URLs are configured when those database components are on the board.\n\n" if selected_backend == "fastapi" else "")
+                + ("Django tables are initialized through migrations. " if selected_backend == "django" else "Generated models create tables on startup. ")
+                + "Review schema changes before applying them to a database with existing data. "
+                "Generated CRUD routes are public and do not include authentication yet. Add access control before using them with real users or production data.\n",
+            )
+            if selected_database and selected_backend in {"fastapi", "spring-boot"}:
+                files.append_text(
+                    "README.md",
+                    "For the generated database service, run `docker compose up -d` from the project root before starting the API.\n",
+                )
 
     component_by_id = {
         component.id: component
@@ -109,7 +200,9 @@ def generate_boilerplate(name: str, document: dict[str, Any]) -> dict[str, Any]:
         ),
     )
     if frontend_technologies and frontend_connected_to_backend:
-        context.files.append_text(".env.example", "VITE_API_URL=http://localhost:8000\n")
+        frontend_backend = next((technology for technology in ("fastapi", "django", "express", "spring-boot") if technology in technologies), "fastapi")
+        api_port = "3000" if frontend_backend == "express" else "8080" if frontend_backend == "spring-boot" else "8000"
+        context.files.append_text(".env.example", f"VITE_API_URL=http://localhost:{api_port}\n")
 
     backend_integrations = []
     for connection in architecture.connections:
@@ -149,10 +242,11 @@ def generate_boilerplate(name: str, document: dict[str, Any]) -> dict[str, Any]:
     return {
         "project_name": project_name,
         "technologies": sorted(technologies),
+        "entities": entities,
         "files": files.to_dict(),
         "plan": plan.to_dict(),
         "diagnostics": [diagnostic.to_dict() for diagnostic in plan.diagnostics],
-        "generation_version": "2",
+        "generation_version": "3",
         "validation": {
             "file_count": validation.file_count,
             "total_bytes": validation.total_bytes,

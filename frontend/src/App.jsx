@@ -4,6 +4,7 @@ import {
   FiChevronDown,
   FiChevronUp,
   FiCode,
+  FiDatabase,
   FiDownload,
   FiFile,
   FiHardDrive,
@@ -44,12 +45,13 @@ import {
   useNodesState,
 } from '@xyflow/react'
 import { nodeCatalog } from './catalog.js'
+import DataModelDialog from './DataModelDialog.jsx'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 const WS_URL = import.meta.env.VITE_WS_URL || API_URL.replace(/^http/, 'ws')
 const TOKEN_KEY = 'archboard_access_token'
 const THEME_KEY = 'archboard_theme'
-const emptyDocument = { nodes: [], edges: [] }
+const emptyDocument = { nodes: [], edges: [], entities: [] }
 const technologyIcons = {
   react: { Icon: SiReact, color: '#61dafb' },
   angular: { Icon: SiAngular, color: '#dd0031' },
@@ -126,8 +128,10 @@ function normalizeDocument(document) {
   )
 
   return {
+    ...document,
     nodes: Array.isArray(document?.nodes) ? document.nodes : [],
     edges: uniqueEdges,
+    entities: Array.isArray(document?.entities) ? document.entities : [],
   }
 }
 
@@ -261,6 +265,7 @@ function AppContent() {
   const [boards, setBoards] = useState([])
   const [nodes, setNodes] = useNodesState([])
   const [edges, setEdges] = useEdgesState([])
+  const [entities, setEntities] = useState([])
   const nodesWithConnectedHandles = useMemo(() => {
     const connectedHandlesByNode = new Map()
     edges.forEach(edge => {
@@ -294,6 +299,7 @@ function AppContent() {
   const [status, setStatus] = useState('Create a board to start collaborating.')
   const [boilerplate, setBoilerplate] = useState(null)
   const [boilerplateCollapsed, setBoilerplateCollapsed] = useState(false)
+  const [isDataModelOpen, setIsDataModelOpen] = useState(false)
   const [boardRole, setBoardRole] = useState(null)
   const [authUser, setAuthUser] = useState(null)
   const [authReady, setAuthReady] = useState(false)
@@ -328,6 +334,9 @@ function AppContent() {
   const isViewer = boardRole === 'viewer'
   const isOwner = boardRole === 'owner'
   const editingMember = members.find(member => member.user_id === editingMemberRoleId)
+  const visibleGenerationDiagnostics = boilerplate?.diagnostics?.filter(
+    diagnostic => diagnostic.code !== 'ENTITY_CRUD_UNSUPPORTED_BACKEND'
+  ) || []
 
   const socketRef = useRef(null)
   const documentRef = useRef(emptyDocument)
@@ -372,13 +381,13 @@ function AppContent() {
   }, [chatMessages, isChatOpen])
 
   useEffect(() => {
-    documentRef.current = { nodes, edges }
-  }, [nodes, edges])
+    documentRef.current = { ...documentRef.current, nodes, edges, entities }
+  }, [nodes, edges, entities])
 
   useEffect(() => {
     if (!board || hydratedBoardRef.current !== board.id || !dirtyRef.current) return
-    writeStoredDraft(board.id, { name, document: { nodes, edges } })
-  }, [board, name, nodes, edges])
+    writeStoredDraft(board.id, { name, document: { ...documentRef.current, nodes, edges, entities } })
+  }, [board, name, nodes, edges, entities])
 
   const logout = useCallback(() => {
     dirtyRef.current = false
@@ -399,6 +408,7 @@ function AppContent() {
     setChatError('')
     setNodes([])
     setEdges([])
+    setEntities([])
     setBoilerplate(null)
     setBoilerplateCollapsed(false)
     hydratedBoardRef.current = null
@@ -695,7 +705,7 @@ function AppContent() {
       const next = addEdge({ ...connection, animated: true }, current)
       sendSocketMessage(socketRef, {
         type: 'document:update',
-        document: { nodes: documentRef.current.nodes, edges: next },
+        document: { ...documentRef.current, nodes: documentRef.current.nodes, edges: next },
       })
       return next
     })
@@ -708,7 +718,7 @@ function AppContent() {
       const next = applyNodeChanges(changes, current)
       sendSocketMessage(socketRef, {
         type: 'document:update',
-        document: { nodes: next, edges: documentRef.current.edges },
+        document: { ...documentRef.current, nodes: next, edges: documentRef.current.edges },
       })
       return next
     })
@@ -721,7 +731,7 @@ function AppContent() {
       const next = applyEdgeChanges(changes, current)
       sendSocketMessage(socketRef, {
         type: 'document:update',
-        document: { nodes: documentRef.current.nodes, edges: next },
+        document: { ...documentRef.current, nodes: documentRef.current.nodes, edges: next },
       })
       return next
     })
@@ -796,6 +806,7 @@ function AppContent() {
       setBoards(current => [created, ...current.filter(item => item.id !== created.id)])
       setNodes([])
       setEdges([])
+      setEntities([])
       documentRef.current = emptyDocument
       setName(freshBoardName)
       setBoilerplate(null)
@@ -850,6 +861,7 @@ function AppContent() {
       setName(initialName)
       setNodes(initialDocument.nodes)
       setEdges(initialDocument.edges)
+      setEntities(initialDocument.entities)
       documentRef.current = initialDocument
       hydratedBoardRef.current = boardId
       window.history.replaceState({}, '', `?board=${loadedBoard.id}`)
@@ -944,6 +956,7 @@ function AppContent() {
       setName('')
       setNodes([])
       setEdges([])
+      setEntities([])
       documentRef.current = emptyDocument
       window.history.replaceState({}, '', window.location.pathname)
       setStatus('Board deleted.')
@@ -1065,7 +1078,7 @@ function AppContent() {
       const updated = [...current, next]
       sendSocketMessage(socketRef, {
         type: 'document:update',
-        document: { nodes: updated, edges: documentRef.current.edges },
+        document: { ...documentRef.current, nodes: updated, edges: documentRef.current.edges },
       })
       return updated
     })
@@ -1150,6 +1163,7 @@ function AppContent() {
           const document = normalizeDocument(message.document)
           setNodes(document.nodes)
           setEdges(document.edges)
+          setEntities(document.entities)
           documentRef.current = document
           dirtyRef.current = false
           setStatus('Board loaded successfully.')
@@ -1160,6 +1174,7 @@ function AppContent() {
           const document = normalizeDocument(message.document)
           setNodes(document.nodes)
           setEdges(document.edges)
+          setEntities(document.entities)
           documentRef.current = document
           setStatus('Board updated by a teammate.')
         }
@@ -1184,6 +1199,7 @@ function AppContent() {
         setActiveMemberIds(new Set())
         setNodes([])
         setEdges([])
+        setEntities([])
         documentRef.current = emptyDocument
         window.history.replaceState({}, '', window.location.pathname)
         setStatus('You do not have access to this board.')
@@ -1499,6 +1515,7 @@ function AppContent() {
               </select>
 
               {board && isOwner && <button className="secondary danger-button" onClick={requestDeleteBoard}><FiTrash2 aria-hidden="true" /><span>Delete board</span></button>}
+              {board && !isViewer && <button className="secondary" onClick={() => setIsDataModelOpen(true)}><FiDatabase aria-hidden="true" /><span>Data model</span></button>}
               {board && !isViewer && <button className="secondary generate-button" onClick={createBoilerplate}><FiCode aria-hidden="true" /><span>Generate code</span></button>}
               {board && isViewer && <button className="secondary generate-button" onClick={downloadBoilerplate}><FiDownload aria-hidden="true" /><span>Download boilerplate</span></button>}
               {board && !isViewer && <button className="primary" onClick={saveBoard}>Save changes</button>}
@@ -1802,6 +1819,27 @@ function AppContent() {
 
             {!boilerplateCollapsed && (
               <div className="boilerplate-files">
+                {boilerplate.entities?.length > 0 && (
+                  <section className="generated-data-model" aria-label="Generated data model">
+                    <strong size="lg">Data Model</strong>
+                    <div className="generated-entity-list">
+                      {boilerplate.entities.map(entity => (
+                        <div className="generated-entity" key={entity.name}>
+                          <strong>{entity.name}</strong>
+                          <span>{entity.fields.map(field => `${field.name}: ${field.type}`).join(' · ') || 'ID only'}</span>
+                          <small>{Object.entries(entity.operations || {}).filter(([, enabled]) => enabled).map(([operation]) => operation).join(', ') || 'No CRUD routes selected'}</small>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {visibleGenerationDiagnostics.length > 0 && (
+                  <ul className="generation-diagnostics" aria-label="Generation notes">
+                    {visibleGenerationDiagnostics.map((diagnostic, index) => (
+                      <li className={`diagnostic-${diagnostic.severity}`} key={`${diagnostic.code}-${index}`}>{diagnostic.message}</li>
+                    ))}
+                  </ul>
+                )}
                 <div className="boilerplate-files-heading">
                   <span>Project Structure Preview </span>
                   <span>{Object.keys(boilerplate.files).length} Files Generated </span>
@@ -1864,6 +1902,24 @@ function AppContent() {
             </form>
           </section>
         </div>
+      )}
+
+      {isDataModelOpen && (
+        <DataModelDialog
+          entities={entities}
+          onClose={() => setIsDataModelOpen(false)}
+          onSave={nextEntities => {
+            if (isViewer || !board) return
+            dirtyRef.current = true
+            const nextDocument = { ...documentRef.current, entities: nextEntities }
+            documentRef.current = nextDocument
+            setEntities(nextEntities)
+            sendSocketMessage(socketRef, { type: 'document:update', document: nextDocument })
+            setIsDataModelOpen(false)
+            setBoilerplate(null)
+            setStatus('Data model updated. Save changes to keep it.')
+          }}
+        />
       )}
 
       {isEmptyBoardDialogOpen && (

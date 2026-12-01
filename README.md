@@ -43,11 +43,12 @@ ARCH-BOARD helps developer teams sketch an application architecture using a drag
 - Owner, editor, and viewer roles control board permissions.
 - Owners can manage board membership and delete boards.
 
-### ⚙️ Boilerplate Generation
-- Generate basic project boilerplate from the architecture represented on the board.
-- Generated files are based on technologies placed on the canvas, including FastAPI, Django, PostgreSQL, MySQL, MongoDB, Redis, and RabbitMQ.
-- The generated-project preview shows included files and the project structure.
-- Boilerplate can also be downloaded as an archive.
+### ⚙️ Code Generation
+- Generate a starter project from technologies placed on the canvas, including FastAPI, Django, PostgreSQL, MySQL, MongoDB, Redis, and RabbitMQ.
+- Define application entities, fields, and selected create/read/update/delete operations in the board's Data model editor.
+- With a FastAPI, Django, Express, or Spring Boot backend, generate framework-specific models and CRUD routes plus a JavaScript API client. SQLite (FastAPI/Express), H2 (Spring Boot), or SQLite (Django) is used by default; PostgreSQL and MySQL can be selected on the board.
+- Preview the generated data model, generation notes, and project files before downloading the archive.
+- CRUD output follows the selected backend: SQLAlchemy/Pydantic for FastAPI, Django ORM for Django, Sequelize for Express, and Spring Data JPA for Spring Boot. MongoDB persistence is not yet supported for generated CRUD.
 
 ### 🎨 Interface
 - Dedicated light and dark themes.
@@ -70,6 +71,7 @@ ARCH-BOARD/
 │   │   ├── models/
 │   │   ├── __init__.py
 │   │   ├── boilerplate.py
+│   │   ├── entity_codegen.py
 │   │   ├── config.py
 │   │   ├── database.py
 │   │   ├── main.py
