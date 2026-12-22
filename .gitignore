@@ -18,5 +18,5 @@ architecture.md
 architecture-diagram.md
 benchmark_features.py
 test_features.py
-test_architecture_model.py
-tests/__pycache__/
+tests/*
+frontend/test
