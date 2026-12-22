@@ -1,0 +1,11 @@
+# {{ project_name }}
+
+Generated starter project from ARCH-BOARD.
+
+## Detected technologies
+
+{% for technology in technologies %}
+- {{ technology }}
+{% else %}
+- No technologies detected
+{% endfor %}

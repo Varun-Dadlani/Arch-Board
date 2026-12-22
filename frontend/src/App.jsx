@@ -1,16 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  FiActivity,
+  FiAlertTriangle,
+  FiInfo,
+  FiLayers,
+  FiSearch,
+  FiUsers,
+  FiSave,
   FiBox,
   FiChevronDown,
   FiChevronUp,
   FiCode,
+  FiDatabase,
   FiDownload,
+  FiEye,
+  FiEyeOff,
   FiFile,
   FiHardDrive,
   FiLogOut,
   FiMessageCircle,
   FiMoon,
-  FiSun,
+  FiPlus,
+  FiSend,
+  FiSidebar,
   FiTrash2,
   FiX,
 } from 'react-icons/fi'
@@ -44,12 +56,20 @@ import {
   useNodesState,
 } from '@xyflow/react'
 import { nodeCatalog } from './catalog.js'
+import DataModelDialog from './DataModelDialog.jsx'
+import { UserError, apiMessage, errorMessage, responseError } from './errorMessages.js'
+import Toast from './Toast.jsx'
+import { boardEdits, rebaseBoardEdits, reconcileCanvasNodes } from './boardEdits.js'
+import {
+  TOKEN_KEY, authHeaders, clearStoredDraft, edgeKey, formatChatDate, getAccessToken, getChatDateKey,
+  makeNode, mergeChatMessages, normalizeDocument, readStoredDraft, writeStoredDraft,
+} from './boardClient.js'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 const WS_URL = import.meta.env.VITE_WS_URL || API_URL.replace(/^http/, 'ws')
-const TOKEN_KEY = 'archboard_access_token'
 const THEME_KEY = 'archboard_theme'
-const emptyDocument = { nodes: [], edges: [] }
+const EDGE_ANIMATION_KEY = 'archboard_edge_animation'
+const emptyDocument = { nodes: [], edges: [], entities: [] }
 const technologyIcons = {
   react: { Icon: SiReact, color: '#61dafb' },
   angular: { Icon: SiAngular, color: '#dd0031' },
@@ -66,8 +86,12 @@ const technologyIcons = {
   'object-storage': { Icon: FiHardDrive, color: '#a78bfa' },
 }
 
+function TechnologyIcon({ technology }) {
+  const { Icon, color } = technologyIcons[technology] || { Icon: FiBox, color: 'var(--blue)' }
+  return <Icon style={{ color }} />
+}
+
 function ArchitectureNode({ data, selected }) {
-  const { Icon, color } = technologyIcons[data.technology] || { Icon: FiBox, color: 'var(--blue)' }
   const connectedHandles = data.connectedHandles || []
 
   return (
@@ -77,7 +101,7 @@ function ArchitectureNode({ data, selected }) {
       <Handle id="bottom-source" className={connectedHandles.includes('bottom-source') ? 'is-connected' : ''} type="source" position={Position.Bottom} />
       <Handle id="left-target" className={connectedHandles.includes('left-target') ? 'is-connected' : ''} type="source" position={Position.Left} />
       <span className="architecture-node-icon" aria-hidden="true">
-        <Icon style={{ color }} />
+        <TechnologyIcon technology={data.technology} />
       </span>
       <span className="architecture-node-label" title={data.label}>{data.label}</span>
     </div>
@@ -87,77 +111,6 @@ function ArchitectureNode({ data, selected }) {
 const nodeTypes = {
   architecture: ArchitectureNode,
   default: ArchitectureNode,
-}
-
-function getAccessToken() {
-  return localStorage.getItem(TOKEN_KEY)
-}
-
-function authHeaders(includeJson = false) {
-  const token = getAccessToken()
-  return {
-    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  }
-}
-
-function makeNode(item, index) {
-  return {
-    id: crypto.randomUUID(),
-    type: 'architecture',
-    position: { x: 120 + (index % 3) * 220, y: 100 + Math.floor(index / 3) * 140 },
-    data: { label: item.label, kind: item.kind, technology: item.technology },
-  }
-}
-
-function edgeKey(edge) {
-  const source = edge.source ?? ''
-  const sourceHandle = edge.sourceHandle ?? ''
-  const target = edge.target ?? ''
-  const targetHandle = edge.targetHandle ?? ''
-  if (!source || !target) return ''
-  return `${source}|${sourceHandle}|${target}|${targetHandle}`
-}
-
-function normalizeDocument(document) {
-  const edges = Array.isArray(document?.edges) ? document.edges : []
-  const uniqueEdges = edges.filter((edge, index, allEdges) =>
-    allEdges.findIndex(candidate => edgeKey(candidate) === edgeKey(edge)) === index
-  )
-
-  return {
-    nodes: Array.isArray(document?.nodes) ? document.nodes : [],
-    edges: uniqueEdges,
-  }
-}
-
-function mergeChatMessages(current, incoming) {
-  const messagesById = new Map(current.map(message => [message.id, message]))
-  incoming.forEach(message => messagesById.set(message.id, message))
-  return [...messagesById.values()].sort((left, right) =>
-    new Date(left.created_at).getTime() - new Date(right.created_at).getTime()
-  )
-}
-
-function getChatDateKey(value) {
-  const date = new Date(value)
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
-}
-
-function formatChatDate(value) {
-  const date = new Date(value)
-  const today = new Date()
-  const yesterday = new Date(today)
-  yesterday.setDate(today.getDate() - 1)
-
-  if (getChatDateKey(date) === getChatDateKey(today)) return 'Today'
-  if (getChatDateKey(date) === getChatDateKey(yesterday)) return 'Yesterday'
-
-  return date.toLocaleDateString([], {
-    month: 'long',
-    day: 'numeric',
-    ...(date.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }),
-  })
 }
 
 function AppDialog({ dialog, onClose }) {
@@ -186,7 +139,7 @@ function AppDialog({ dialog, onClose }) {
         <>
           <div className="app-dialog-main">
             <div className={`app-dialog-icon ${dialog.isDanger ? 'is-danger' : ''}`} aria-hidden="true">
-              {dialog.isDanger ? '!' : 'i'}
+              {dialog.isDanger ? <FiAlertTriangle /> : <FiInfo />}
             </div>
             <div className="app-dialog-copy">
               <h2 id="app-dialog-title">{dialog.title}</h2>
@@ -218,49 +171,14 @@ function AppDialog({ dialog, onClose }) {
   )
 }
 
-function sendSocketMessage(socketRef, message) {
-  if (socketRef.current?.readyState === WebSocket.OPEN) {
-    socketRef.current.send(JSON.stringify(message))
-  }
-}
-
-function draftStorageKey(boardId) {
-  return `archboard_draft_${boardId}`
-}
-
-function readStoredDraft(boardId) {
-  try {
-    const raw = sessionStorage.getItem(draftStorageKey(boardId))
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (!parsed?.document) return null
-    return {
-      name: typeof parsed.name === 'string' ? parsed.name : null,
-      document: normalizeDocument(parsed.document),
-    }
-  } catch {
-    return null
-  }
-}
-
-function writeStoredDraft(boardId, draft) {
-  try {
-    sessionStorage.setItem(draftStorageKey(boardId), JSON.stringify(draft))
-  } catch {}
-}
-
-function clearStoredDraft(boardId) {
-  try {
-    sessionStorage.removeItem(draftStorageKey(boardId))
-  } catch {}
-}
-
 function AppContent() {
   const { screenToFlowPosition } = useReactFlow()
   const [board, setBoard] = useState(null)
+  const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia('(max-width: 760px)').matches)
   const [boards, setBoards] = useState([])
   const [nodes, setNodes] = useNodesState([])
   const [edges, setEdges] = useEdgesState([])
+  const [entities, setEntities] = useState([])
   const nodesWithConnectedHandles = useMemo(() => {
     const connectedHandlesByNode = new Map()
     edges.forEach(edge => {
@@ -287,21 +205,40 @@ function AppContent() {
   const [name, setName] = useState('')
   const [isCreateBoardOpen, setIsCreateBoardOpen] = useState(false)
   const [createBoardName, setCreateBoardName] = useState('')
-  const [createBoardError, setCreateBoardError] = useState('')
   const [isCreatingBoard, setIsCreatingBoard] = useState(false)
-  const [isEmptyBoardDialogOpen, setIsEmptyBoardDialogOpen] = useState(false)
   const [appDialog, setAppDialog] = useState(null)
-  const [status, setStatus] = useState('Create a board to start collaborating.')
+  const [notification, setNotification] = useState(null)
+  const dismissToast = useCallback(() => setNotification(null), [])
+  const notify = useCallback((message, kind = 'info') => {
+    setNotification(current => current?.message === message && current.kind === kind ? current : { message, kind })
+  }, [])
+  const toast = <Toast notification={notification} onDismiss={dismissToast} />
   const [boilerplate, setBoilerplate] = useState(null)
   const [boilerplateCollapsed, setBoilerplateCollapsed] = useState(false)
+  const [dataModelSession, setDataModelSession] = useState(null)
   const [boardRole, setBoardRole] = useState(null)
   const [authUser, setAuthUser] = useState(null)
   const [authReady, setAuthReady] = useState(false)
   const [authMode, setAuthMode] = useState('login')
-  const [authForm, setAuthForm] = useState({ username: '', email: '', password: '' })
   const [authError, setAuthError] = useState('')
-  const [authSuccess, setAuthSuccess] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [authForm, setAuthForm] = useState({ username: '', email: '', password: '' })
+  const [sidebarPanel, setSidebarPanel] = useState('components')
+  const [componentSearch, setComponentSearch] = useState('')
+  const catalog = useMemo(() => {
+    const query = componentSearch.trim().toLowerCase()
+    if (!query) return nodeCatalog
+    return nodeCatalog.map(section => ({
+      ...section,
+      items: section.items.filter(item =>
+        [item.label, item.technology, section.group].some(value => value.toLowerCase().includes(query))),
+    })).filter(section => section.items.length)
+  }, [componentSearch])
   const [theme, setTheme] = useState(() => localStorage.getItem(THEME_KEY) || 'dark')
+  const [animateEdges, setAnimateEdges] = useState(() => localStorage.getItem(EDGE_ANIMATION_KEY) !== 'off')
+  const displayEdges = useMemo(() => edges.map(edge =>
+    Boolean(edge.animated) === animateEdges ? edge : { ...edge, animated: animateEdges }
+  ), [edges, animateEdges])
 
   const [members, setMembers] = useState([])
   const [activeMemberIds, setActiveMemberIds] = useState(new Set())
@@ -315,28 +252,34 @@ function AppContent() {
   const [editingMemberRoleId, setEditingMemberRoleId] = useState(null)
   const [selectedMemberRole, setSelectedMemberRole] = useState('editor')
   const [updatingMemberRoleId, setUpdatingMemberRoleId] = useState(null)
-  const [memberError, setMemberError] = useState('')
-  const [memberSuccess, setMemberSuccess] = useState('')
-  const [isChatOpen, setIsChatOpen] = useState(false)
+  const [{ open: isChatOpen, unread: chatUnreadCount }, setChatVisibility] = useState({ open: false, unread: 0 })
   const [chatMessages, setChatMessages] = useState([])
   const [chatDraft, setChatDraft] = useState('')
   const [isChatLoading, setIsChatLoading] = useState(false)
   const [isChatSending, setIsChatSending] = useState(false)
   const [chatError, setChatError] = useState('')
   const [chatReloadKey, setChatReloadKey] = useState(0)
-  const [chatUnreadCount, setChatUnreadCount] = useState(0)
   const isViewer = boardRole === 'viewer'
   const isOwner = boardRole === 'owner'
   const editingMember = members.find(member => member.user_id === editingMemberRoleId)
+  const visibleGenerationDiagnostics = boilerplate?.diagnostics?.filter(
+    diagnostic => diagnostic.code !== 'ENTITY_CRUD_UNSUPPORTED_BACKEND'
+  ) || []
 
   const socketRef = useRef(null)
   const documentRef = useRef(emptyDocument)
-  const boardCacheRef = useRef({})
   const deletedBoardIdsRef = useRef(new Set())
   const boardListRequestRef = useRef(0)
   const boardLoadRef = useRef(0)
   const hydratedBoardRef = useRef(null)
   const dirtyRef = useRef(false)
+  const syncRef = useRef(null)
+  const [hasBoardConflict, setHasBoardConflict] = useState(false)
+  const draftDialogRef = useRef(null)
+
+  useLayoutEffect(() => {
+    if (hasBoardConflict) draftDialogRef.current?.showModal()
+  }, [hasBoardConflict, board?.id])
   const chatMessagesEndRef = useRef(null)
   const chatShouldAutoScrollRef = useRef(true)
   const canvasWrapRef = useRef(null)
@@ -347,18 +290,15 @@ function AppContent() {
   }, [theme])
 
   useEffect(() => {
-    if (!memberSuccess) return undefined
-    const timeoutId = window.setTimeout(() => setMemberSuccess(''), 3000)
-    return () => window.clearTimeout(timeoutId)
-  }, [memberSuccess])
+    localStorage.setItem(EDGE_ANIMATION_KEY, animateEdges ? 'on' : 'off')
+  }, [animateEdges])
 
   useEffect(() => {
-    setIsChatOpen(false)
+    setChatVisibility({ open: false, unread: 0 })
     setChatMessages([])
     setChatDraft('')
     setChatError('')
     setChatReloadKey(0)
-    setChatUnreadCount(0)
     chatShouldAutoScrollRef.current = true
   }, [board?.id])
 
@@ -372,16 +312,55 @@ function AppContent() {
   }, [chatMessages, isChatOpen])
 
   useEffect(() => {
-    documentRef.current = { nodes, edges }
-  }, [nodes, edges])
-
-  useEffect(() => {
     if (!board || hydratedBoardRef.current !== board.id || !dirtyRef.current) return
-    writeStoredDraft(board.id, { name, document: { nodes, edges } })
-  }, [board, name, nodes, edges])
+    const sync = syncRef.current
+    writeStoredDraft(board.id, {
+      name, document: documentRef.current, revision: sync.revision, conflicted: sync.conflicted,
+    })
+  }, [board, name, nodes, edges, entities])
+
+  const markBoardConflict = useCallback(() => {
+    const sync = syncRef.current
+    if (!sync) return
+    sync.conflicted = true
+    dirtyRef.current = true
+    writeStoredDraft(sync.boardId, {
+      name: sync.localName, document: documentRef.current, revision: sync.revision, conflicted: true,
+    })
+    setHasBoardConflict(true)
+  }, [])
+
+  const sendPendingEdit = useCallback(() => {
+    const sync = syncRef.current
+    const socket = socketRef.current
+    if (!sync?.ready || sync.conflicted || sync.inFlight || sync.saveId ||
+        !sync.queued || socket?.readyState !== WebSocket.OPEN) return
+    const edits = boardEdits(sync.base, sync.queued)
+    if (edits.length === 0) {
+      sync.queued = null
+      return
+    }
+    socket.send(JSON.stringify({ type: 'document:edit', edits }))
+    sync.inFlight = sync.queued
+    sync.queued = null
+  }, [])
+
+  const editDocument = useCallback((document, share = true) => {
+    documentRef.current = document
+    if (!share || !syncRef.current) return
+    const sync = syncRef.current
+    dirtyRef.current = true
+    sync.queued = document
+    writeStoredDraft(sync.boardId, {
+      name: sync.localName, document, revision: sync.revision, conflicted: sync.conflicted,
+    })
+    sendPendingEdit()
+  }, [sendPendingEdit])
 
   const logout = useCallback(() => {
     dirtyRef.current = false
+    syncRef.current = null
+    setHasBoardConflict(false)
     if (socketRef.current) {
       socketRef.current.close()
       socketRef.current = null
@@ -394,16 +373,17 @@ function AppContent() {
     setBoards([])
     setMembers([])
     setActiveMemberIds(new Set())
-    setIsChatOpen(false)
+    setChatVisibility({ open: false, unread: 0 })
     setChatMessages([])
     setChatError('')
     setNodes([])
     setEdges([])
+    setEntities([])
     setBoilerplate(null)
     setBoilerplateCollapsed(false)
     hydratedBoardRef.current = null
     window.history.replaceState({}, '', window.location.pathname)
-    setStatus('Signed out.')
+    notify('Signed out.')
   }, [setEdges, setNodes])
 
   const loadMembers = useCallback(async boardId => {
@@ -420,12 +400,11 @@ function AppContent() {
         logout()
         return
       }
-      if (!response.ok) throw new Error('Could not load board members')
+      if (!response.ok) throw await responseError(response, 'Could not load board members')
       setMembers(await response.json())
-      setMemberError('')
     } catch (error) {
       console.error('Could not load board members:', error)
-      setMemberError(error.message || 'Could not load board members.')
+      notify(errorMessage(error, 'Could not load board members.'), 'error')
     } finally {
       setMembersLoading(false)
     }
@@ -449,8 +428,7 @@ function AppContent() {
           return null
         }
         if (!response.ok) {
-          const detail = await response.json().catch(() => ({}))
-          throw new Error(detail.detail || 'Could not load chat history.')
+          throw await responseError(response, 'Could not load chat history.')
         }
         return response.json()
       })
@@ -460,7 +438,8 @@ function AppContent() {
       .catch(error => {
         if (error.name === 'AbortError') return
         console.error('Could not load board chat:', error)
-        setChatError(error.message || 'Could not load chat history.')
+        setChatError(errorMessage(error, 'Could not load chat history.'))
+        notify(errorMessage(error, 'Could not load chat history.'), 'error')
       })
       .finally(() => {
         if (!controller.signal.aborted) setIsChatLoading(false)
@@ -472,7 +451,6 @@ function AppContent() {
   const submitAuth = async (event) => {
     event.preventDefault()
     setAuthError('')
-    setAuthSuccess('')
 
     const endpoint = authMode === 'login' ? '/auth/login' : '/auth/register'
     const payload = authMode === 'login'
@@ -487,14 +465,19 @@ function AppContent() {
       })
 
       if (!response.ok) {
-        const detail = await response.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Authentication failed')
+        if (authMode === 'login') {
+          throw new UserError([401, 422].includes(response.status)
+            ? 'Invalid email or password'
+            : 'Could not sign in. Please try again.')
+        }
+        throw await responseError(response, 'Authentication failed')
       }
 
       if (authMode === 'register') {
         setAuthMode('login')
+        setShowPassword(false)
         setAuthForm({ username: '', email: authForm.email, password: '' })
-        setAuthSuccess('Account created successfully. Please sign in with your email and password.')
+        notify('Account created successfully. Please sign in with your email and password.', 'success')
         return
       }
 
@@ -504,14 +487,15 @@ function AppContent() {
       const userResponse = await fetch(`${API_URL}/auth/me`, {
         headers: { Authorization: `Bearer ${token.access_token}` },
       })
-      if (!userResponse.ok) throw new Error('Could not load your account')
+      if (!userResponse.ok) throw new UserError('Could not load your account')
 
       const user = await userResponse.json()
       setAuthUser(user)
+      setShowPassword(false)
       setAuthForm({ username: '', email: '', password: '' })
-      setStatus('Signed in.')
+      notify('Signed in.')
     } catch (error) {
-      setAuthError(error.message || 'Authentication failed')
+      setAuthError(errorMessage(error, 'Authentication failed'))
     }
   }
 
@@ -520,13 +504,11 @@ function AppContent() {
 
     const email = memberEmail.trim()
     if (!email) {
-      setMemberError('Please enter the member email.')
+      notify('Please enter the member email.', 'error')
       return
     }
 
     setMemberLoading(true)
-    setMemberError('')
-    setMemberSuccess('')
 
     try {
       const response = await fetch(`${API_URL}/boards/${board.id}/members`, {
@@ -539,24 +521,22 @@ function AppContent() {
         logout()
         return
       }
-      if (response.status === 403) throw new Error('Only the board owner can add members.')
+      if (response.status === 403) throw new UserError('Only the board owner can add members.')
       if (response.status === 400) {
-        const detail = await response.json().catch(() => ({}))
-        throw new Error(detail.detail || 'User is already a member of this board.')
+        throw await responseError(response, 'User is already a member of this board.')
       }
-      if (response.status === 404) throw new Error('No user found with this email address.')
-      if (response.status === 422) throw new Error('Please enter a valid email address.')
+      if (response.status === 404) throw new UserError('No user found with this email address.')
+      if (response.status === 422) throw new UserError('Please enter a valid email address.')
       if (!response.ok) {
-        const detail = await response.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Could not add member.')
+        throw await responseError(response, 'Could not add member.')
       }
 
       await loadMembers(board.id)
-      setMemberSuccess('Member added successfully.')
+      notify('Member added successfully.', 'success')
       setMemberEmail('')
     } catch (error) {
       console.error('Failed to add board member:', error)
-      setMemberError(error.message || 'Could not add member.')
+      notify(errorMessage(error, 'Could not add member.'), 'error')
     } finally {
       setMemberLoading(false)
     }
@@ -568,8 +548,6 @@ function AppContent() {
     setMemberMenuUserId(null)
     setEditingMemberRoleId(null)
     setRemovingMemberId(member.user_id)
-    setMemberError('')
-    setMemberSuccess('')
     try {
       const response = await fetch(`${API_URL}/boards/${board.id}/members/${member.user_id}`, {
         method: 'DELETE',
@@ -579,10 +557,9 @@ function AppContent() {
         logout()
         return
       }
-      if (response.status === 403) throw new Error('Only the board owner can remove members.')
+      if (response.status === 403) throw new UserError('Only the board owner can remove members.')
       if (!response.ok) {
-        const detail = await response.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Could not remove member.')
+        throw await responseError(response, 'Could not remove member.')
       }
       setMembers(current => current.filter(currentMember => currentMember.user_id !== member.user_id))
       setActiveMemberIds(current => {
@@ -590,10 +567,10 @@ function AppContent() {
         next.delete(member.user_id)
         return next
       })
-      setMemberSuccess(`${member.username} was removed.`)
+      notify(`${member.username} was removed.`, 'success')
     } catch (error) {
       console.error('Failed to remove board member:', error)
-      setMemberError(error.message || 'Could not remove member.')
+      notify(errorMessage(error, 'Could not remove member.'), 'error')
     } finally {
       setRemovingMemberId(null)
     }
@@ -603,7 +580,7 @@ function AppContent() {
     if (!board || !isOwner || member.role === 'owner') return
     setAppDialog({
       title: 'Remove board member?',
-      message: `${member.username} will lose access to this board and its group chat.`,
+      message: `${member.username} will lose access to this board and its chat.`,
       confirmLabel: 'Remove member',
       isDanger: true,
       onConfirm: () => removeBoardMember(member),
@@ -619,8 +596,6 @@ function AppContent() {
     }
 
     setUpdatingMemberRoleId(member.user_id)
-    setMemberError('')
-    setMemberSuccess('')
     try {
       const response = await fetch(`${API_URL}/boards/${board.id}/members/${member.user_id}`, {
         method: 'PATCH',
@@ -631,10 +606,9 @@ function AppContent() {
         logout()
         return
       }
-      if (response.status === 403) throw new Error('Only the board owner can change member roles.')
+      if (response.status === 403) throw new UserError('Only the board owner can change member roles.')
       if (!response.ok) {
-        const detail = await response.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Could not change member role.')
+        throw await responseError(response, 'Could not change member role.')
       }
 
       setMembers(current => current.map(currentMember =>
@@ -644,10 +618,10 @@ function AppContent() {
       ))
       setMemberMenuUserId(null)
       setEditingMemberRoleId(null)
-      setMemberSuccess(`${member.username}'s role changed to ${selectedMemberRole}.`)
+      notify(`${member.username}'s role changed to ${selectedMemberRole}.`, 'success')
     } catch (error) {
       console.error('Failed to update board member role:', error)
-      setMemberError(error.message || 'Could not change member role.')
+      notify(errorMessage(error, 'Could not change member role.'), 'error')
     } finally {
       setUpdatingMemberRoleId(null)
     }
@@ -670,8 +644,7 @@ function AppContent() {
         return
       }
       if (!response.ok) {
-        const detail = await response.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Could not send message.')
+        throw await responseError(response, 'Could not send message.')
       }
 
       const message = await response.json()
@@ -679,7 +652,8 @@ function AppContent() {
       setChatDraft('')
     } catch (error) {
       console.error('Could not send board chat message:', error)
-      setChatError(error.message || 'Could not send message.')
+      setChatError(errorMessage(error, 'Could not send message.'))
+      notify(errorMessage(error, 'Could not send message.'), 'error')
     } finally {
       setIsChatSending(false)
     }
@@ -687,45 +661,38 @@ function AppContent() {
 
   const onConnect = useCallback((connection) => {
     if (boardRole === 'viewer') return
-    setEdges(current => {
-      const key = edgeKey(connection)
-      if (!key || current.some(edge => edgeKey(edge) === key)) return current
-
-      dirtyRef.current = true
-      const next = addEdge({ ...connection, animated: true }, current)
-      sendSocketMessage(socketRef, {
-        type: 'document:update',
-        document: { nodes: documentRef.current.nodes, edges: next },
-      })
-      return next
-    })
-  }, [boardRole, setEdges])
+    const document = documentRef.current
+    const key = edgeKey(connection)
+    if (!key || document.edges.some(edge => edgeKey(edge) === key)) return
+    const edges = addEdge({ ...connection, animated: true }, document.edges)
+    editDocument({ ...document, edges })
+    setEdges(edges)
+  }, [boardRole, editDocument, setEdges])
 
   const handleNodesChange = useCallback((changes) => {
-    if (boardRole === 'viewer') return
-    dirtyRef.current = true
-    setNodes(current => {
-      const next = applyNodeChanges(changes, current)
-      sendSocketMessage(socketRef, {
-        type: 'document:update',
-        document: { nodes: next, edges: documentRef.current.edges },
-      })
-      return next
-    })
-  }, [boardRole, setNodes])
+    // Viewers still need React Flow's local measurements to render nodes.
+    const allowedChanges = boardRole === 'viewer'
+      ? changes.filter(change => change.type === 'dimensions')
+      : changes
+    if (!allowedChanges.length) return
+    const document = documentRef.current
+    const nodes = applyNodeChanges(allowedChanges, document.nodes)
+    const removed = new Set(allowedChanges.filter(change => change.type === 'remove').map(change => change.id))
+    const edges = removed.size
+      ? document.edges.filter(edge => !removed.has(edge.source) && !removed.has(edge.target))
+      : document.edges
+    editDocument({ ...document, nodes, edges }, allowedChanges.some(change => change.type !== 'select' && change.type !== 'dimensions'))
+    if (edges !== document.edges) setEdges(edges)
+    setNodes(nodes)
+  }, [boardRole, editDocument, setEdges, setNodes])
 
   const handleEdgesChange = useCallback((changes) => {
     if (boardRole === 'viewer') return
-    dirtyRef.current = true
-    setEdges(current => {
-      const next = applyEdgeChanges(changes, current)
-      sendSocketMessage(socketRef, {
-        type: 'document:update',
-        document: { nodes: documentRef.current.nodes, edges: next },
-      })
-      return next
-    })
-  }, [boardRole, setEdges])
+    const document = documentRef.current
+    const edges = applyEdgeChanges(changes, document.edges)
+    editDocument({ ...document, edges }, changes.some(change => change.type !== 'select'))
+    setEdges(edges)
+  }, [boardRole, editDocument, setEdges])
 
   const loadBoards = useCallback(async () => {
     const requestId = ++boardListRequestRef.current
@@ -736,7 +703,7 @@ function AppContent() {
         logout()
         return
       }
-      if (!response.ok) throw new Error('Could not load boards')
+      if (!response.ok) throw await responseError(response, 'Could not load boards')
 
       const loadedBoards = await response.json()
       if (requestId !== boardListRequestRef.current) return
@@ -746,32 +713,27 @@ function AppContent() {
       )
 
       setBoards(filteredBoards)
-      filteredBoards.forEach(savedBoard => {
-        boardCacheRef.current[savedBoard.id] = savedBoard
-      })
     } catch (error) {
       console.error('Could not load boards:', error)
       if (requestId === boardListRequestRef.current) {
-        setStatus('Could not load your saved boards.')
+        notify('Could not load your saved boards.', 'error')
       }
     }
   }, [logout])
 
   const openCreateBoard = () => {
     setCreateBoardName('')
-    setCreateBoardError('')
     setIsCreateBoardOpen(true)
   }
 
   const createBoard = async boardName => {
     const freshBoardName = boardName.trim()
     if (!freshBoardName) {
-      setCreateBoardError('Please enter a board name.')
+      notify('Please enter a board name.', 'error')
       return
     }
 
     setIsCreatingBoard(true)
-    setCreateBoardError('')
     try {
       dirtyRef.current = false
       const response = await fetch(`${API_URL}/boards`, {
@@ -784,35 +746,38 @@ function AppContent() {
         logout()
         return
       }
-      if (!response.ok) throw new Error('Could not create board')
+      if (!response.ok) throw await responseError(response, 'Could not create board')
 
       const created = await response.json()
       deletedBoardIdsRef.current.delete(created.id)
       clearStoredDraft(created.id)
-      delete boardCacheRef.current[created.id]
 
       setBoard(created)
       setBoardRole(created.member_role)
       setBoards(current => [created, ...current.filter(item => item.id !== created.id)])
       setNodes([])
       setEdges([])
+      setEntities([])
       documentRef.current = emptyDocument
+      dirtyRef.current = false
+      syncRef.current = { boardId: created.id, revision: created.revision, base: emptyDocument, name: created.name, localName: created.name }
+      setHasBoardConflict(false)
       setName(freshBoardName)
       setBoilerplate(null)
       setBoilerplateCollapsed(false)
       hydratedBoardRef.current = created.id
       window.history.replaceState({}, '', `?board=${created.id}`)
       setIsCreateBoardOpen(false)
-      setStatus('Board created. Live collaboration connected.')
+      notify('Board created.', 'success')
     } catch (error) {
       console.error('Could not create board:', error)
-      setCreateBoardError(error.message || 'Could not create a new board.')
+      notify(errorMessage(error, 'Could not create a new board.'), 'error')
     } finally {
       setIsCreatingBoard(false)
     }
   }
 
-  const openBoard = useCallback(async boardId => {
+  const openBoard = useCallback(async (boardId, discardDraft = false) => {
     if (!boardId) return
 
     const loadId = ++boardLoadRef.current
@@ -828,79 +793,110 @@ function AppContent() {
         if (loadId === boardLoadRef.current) {
           hydratedBoardRef.current = null
           window.history.replaceState({}, '', window.location.pathname)
-          setStatus('Create a board to start collaborating.')
+          notify('Create a board to start collaborating.')
         }
         return
       }
-      if (!response.ok) throw new Error('Could not load board')
+      if (!response.ok) throw await responseError(response, 'Could not load board')
 
       const loadedBoard = await response.json()
       if (loadId !== boardLoadRef.current) return
 
-      const cachedDraft = boardCacheRef.current[boardId]
-      const storedDraft = readStoredDraft(boardId)
-      const draft = loadedBoard.member_role === 'viewer' ? null : cachedDraft || storedDraft
-      const initialDocument = draft?.document || normalizeDocument(loadedBoard.document)
+      if (discardDraft) clearStoredDraft(boardId)
+      const draft = loadedBoard.member_role === 'viewer' ? null : readStoredDraft(boardId)
+      const latestDocument = normalizeDocument(loadedBoard.live_document ?? loadedBoard.document)
+      const initialDocument = draft?.document || latestDocument
       const initialName = draft?.name ?? loadedBoard.name
+      const conflicted = Boolean(draft && (draft.conflicted || draft.revision !== loadedBoard.revision))
 
       dirtyRef.current = Boolean(draft)
+      syncRef.current = {
+        boardId, revision: draft ? draft.revision : loadedBoard.revision, base: latestDocument,
+        name: loadedBoard.name, localName: initialName, conflicted,
+        queued: draft && !conflicted && JSON.stringify(initialDocument) !== JSON.stringify(latestDocument) ? initialDocument : null,
+      }
+      setHasBoardConflict(conflicted)
       setBoard(loadedBoard)
       setBoardRole(loadedBoard.member_role)
       setBoilerplate(null)
       setName(initialName)
       setNodes(initialDocument.nodes)
       setEdges(initialDocument.edges)
+      setEntities(initialDocument.entities)
       documentRef.current = initialDocument
       hydratedBoardRef.current = boardId
       window.history.replaceState({}, '', `?board=${loadedBoard.id}`)
-      setStatus(draft ? 'Restoring board. Connecting to live state...' : 'Connecting to live board...')
+      if (!conflicted) notify('Board loaded')
     } catch (error) {
       console.error('Could not open board:', error)
-      setStatus(error.message || 'Could not load board.')
+      notify(errorMessage(error, 'Could not load board.'), 'error')
     }
   }, [logout, setEdges, setNodes])
 
   const saveBoard = async () => {
-    if (!board) return
+    const sync = syncRef.current
+    if (!board || !sync || sync.conflicted || sync.saveId || isViewer) return
+    if (sync.inFlight) {
+      notify('Waiting for the latest live edit. Try saving again in a moment.')
+      return
+    }
 
+    const document = documentRef.current
+    const savedName = sync.localName
+    sync.saveId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+      byte.toString(16).padStart(2, '0')
+    ).join('')
     try {
       const boardId = board.id
       const response = await fetch(`${API_URL}/boards/${boardId}`, {
         method: 'PATCH',
         headers: authHeaders(true),
-        body: JSON.stringify({ name, document: documentRef.current }),
+        body: JSON.stringify({ name: savedName, document, revision: sync.revision, save_id: sync.saveId }),
       })
 
+      if (syncRef.current !== sync) return
       if (response.status === 401) {
         logout()
         return
       }
-      if (response.status === 403) throw new Error('You do not have permission to save this board')
-      if (!response.ok) throw new Error('Could not save board')
+      if (response.status === 409) {
+        markBoardConflict()
+        return
+      }
+      if (response.status === 403) throw new UserError('You do not have permission to save this board')
+      if (!response.ok) throw await responseError(response, 'Could not save board')
 
       const updatedBoard = await response.json()
-      setBoard(updatedBoard)
+      if (syncRef.current !== sync) return
       setBoards(current => current.map(currentBoard =>
         currentBoard.id === updatedBoard.id ? updatedBoard : currentBoard
       ))
-      delete boardCacheRef.current[boardId]
-      clearStoredDraft(boardId)
-      dirtyRef.current = false
-      setStatus('Saved.')
+      if (!sync.conflicted && sync.revision <= updatedBoard.revision) {
+        sync.revision = updatedBoard.revision
+        sync.base = normalizeDocument(updatedBoard.document)
+        sync.name = updatedBoard.name
+        if (sync.queued === document) sync.queued = null
+        dirtyRef.current = Boolean(sync.queued || sync.localName !== savedName)
+        if (dirtyRef.current) {
+          writeStoredDraft(boardId, {
+            name: sync.localName, document: documentRef.current, revision: sync.revision,
+          })
+        } else {
+          clearStoredDraft(boardId)
+        }
+        notify(dirtyRef.current ? 'Saved. You have newer edits.' : 'Saved', 'success')
+      }
     } catch (error) {
       console.error('Could not save board:', error)
-      setStatus(error.message || 'Could not save board.')
+      if (syncRef.current === sync) notify(errorMessage(error, 'Could not save board.'), 'error')
+    } finally {
+      sync.saveId = null
+      if (syncRef.current === sync) sendPendingEdit()
     }
   }
 
   const handleBoardSelection = async nextBoardId => {
     if (!nextBoardId || nextBoardId === board?.id) return
-
-    if (board && dirtyRef.current) {
-      const draft = { name, document: normalizeDocument(documentRef.current) }
-      boardCacheRef.current[board.id] = draft
-      writeStoredDraft(board.id, draft)
-    }
 
     await openBoard(nextBoardId)
   }
@@ -921,15 +917,16 @@ function AppContent() {
         logout()
         return
       }
-      if (response.status === 403) throw new Error('Only the board owner can delete this board')
-      if (!response.ok) throw new Error('Could not delete board')
+      if (response.status === 403) throw new UserError('Only the board owner can delete this board')
+      if (!response.ok) throw await responseError(response, 'Could not delete board')
 
       deletedBoardIdsRef.current.add(boardId)
-      delete boardCacheRef.current[boardId]
       clearStoredDraft(boardId)
       setBoards(current => current.filter(savedBoard => savedBoard.id !== boardId))
 
       dirtyRef.current = false
+      syncRef.current = null
+      setHasBoardConflict(false)
       boardLoadRef.current += 1
       hydratedBoardRef.current = null
 
@@ -944,16 +941,13 @@ function AppContent() {
       setName('')
       setNodes([])
       setEdges([])
+      setEntities([])
       documentRef.current = emptyDocument
       window.history.replaceState({}, '', window.location.pathname)
-      setStatus('Board deleted.')
+      notify('Board deleted.', 'success')
     } catch (error) {
       console.error('Could not delete board:', error)
-      setAppDialog({
-        title: 'Could not delete board',
-        message: error.message || 'Please try again.',
-      })
-      setStatus(error.message || 'Could not delete board.')
+      notify(errorMessage(error, 'Could not delete board.'), 'error')
     }
   }
 
@@ -970,7 +964,7 @@ function AppContent() {
 
   const createBoilerplate = async () => {
     if (!board || documentRef.current.nodes.length === 0) {
-      setIsEmptyBoardDialogOpen(true)
+      notify('Add at least one component before generating code.', 'error')
       return
     }
 
@@ -985,22 +979,21 @@ function AppContent() {
         logout()
         return
       }
-      if (response.status === 403) throw new Error('You do not have permission to generate boilerplate')
+      if (response.status === 403) throw new UserError('You do not have permission to generate boilerplate')
       if (!response.ok) {
-        const detail = await response.text()
-        throw new Error(`Could not generate boiler code (${response.status}): ${detail}`)
+        throw await responseError(response, 'Could not generate code. Please try again.')
       }
 
       setBoilerplate(await response.json())
-      setStatus('Boiler code generated.')
+      notify('Code generated.', 'success')
     } catch (error) {
       console.error('Boilerplate generation failed:', error)
-      setStatus(error.message || 'Could not generate boiler code.')
+      notify(errorMessage(error, 'Could not generate code.'), 'error')
     }
   }
 
   const downloadBoilerplate = async () => {
-    if (!board || (!boilerplate && !isViewer)) return
+    if (!board) return
 
     try {
       const response = await fetch(`${API_URL}/boards/${board.id}/boilerplate/download`, {
@@ -1013,8 +1006,8 @@ function AppContent() {
         logout()
         return
       }
-      if (response.status === 403) throw new Error('You do not have permission to download boilerplate')
-      if (!response.ok) throw new Error(`Could not download boiler code (${response.status})`)
+      if (response.status === 403) throw new UserError('You do not have permission to download boilerplate')
+      if (!response.ok) throw await responseError(response, 'Could not download code. Please try again.')
 
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)
@@ -1025,50 +1018,44 @@ function AppContent() {
       URL.revokeObjectURL(url)
     } catch (error) {
       console.error('Boilerplate download failed:', error)
-      setStatus(error.message || 'Could not download boiler code.')
+      notify(errorMessage(error, 'Could not download code.'), 'error')
     }
   }
 
   const addNode = (item, position) => {
     if (isViewer) return
-    dirtyRef.current = true
-
-    setNodes(current => {
-      let nextPosition = position
-      if (!nextPosition && canvasWrapRef.current) {
-        const rect = canvasWrapRef.current.getBoundingClientRect()
-        nextPosition = screenToFlowPosition({
-          x: rect.left + rect.width / 2,
-          y: rect.top + rect.height / 2,
-        })
-      }
-
-      if (!nextPosition) {
-        nextPosition = { x: 120 + (current.length % 3) * 220, y: 100 + Math.floor(current.length / 3) * 140 }
-      }
-
-      const occupied = current.some(node => {
-        const nodePosition = node.positionAbsolute ?? node.position
-        return Math.abs(nodePosition.x - nextPosition.x) < 180 && Math.abs(nodePosition.y - nextPosition.y) < 140
+    const current = documentRef.current.nodes
+    let nextPosition = position
+    if (!nextPosition && canvasWrapRef.current) {
+      const rect = canvasWrapRef.current.getBoundingClientRect()
+      nextPosition = screenToFlowPosition({
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
       })
-      if (occupied) {
-        const offsets = [[220, 0], [-220, 0], [0, 140], [0, -140], [220, 140], [-220, 140], [220, -140], [-220, -140]]
-        const openOffset = offsets.find(([x, y]) => !current.some(node => {
-          const nodePosition = node.positionAbsolute ?? node.position
-          return Math.abs(nodePosition.x - (nextPosition.x + x)) < 180 && Math.abs(nodePosition.y - (nextPosition.y + y)) < 140
-        }))
-        if (openOffset) nextPosition = { x: nextPosition.x + openOffset[0], y: nextPosition.y + openOffset[1] }
-      }
+    }
 
-      const next = makeNode(item, current.length)
-      next.position = nextPosition
-      const updated = [...current, next]
-      sendSocketMessage(socketRef, {
-        type: 'document:update',
-        document: { nodes: updated, edges: documentRef.current.edges },
-      })
-      return updated
+    if (!nextPosition) {
+      nextPosition = { x: 120 + (current.length % 3) * 220, y: 100 + Math.floor(current.length / 3) * 140 }
+    }
+
+    const occupied = current.some(node => {
+      const nodePosition = node.positionAbsolute ?? node.position
+      return Math.abs(nodePosition.x - nextPosition.x) < 180 && Math.abs(nodePosition.y - nextPosition.y) < 140
     })
+    if (occupied) {
+      const offsets = [[220, 0], [-220, 0], [0, 140], [0, -140], [220, 140], [-220, 140], [220, -140], [-220, -140]]
+      const openOffset = offsets.find(([x, y]) => !current.some(node => {
+        const nodePosition = node.positionAbsolute ?? node.position
+        return Math.abs(nodePosition.x - (nextPosition.x + x)) < 180 && Math.abs(nodePosition.y - (nextPosition.y + y)) < 140
+      }))
+      if (openOffset) nextPosition = { x: nextPosition.x + openOffset[0], y: nextPosition.y + openOffset[1] }
+    }
+
+    const next = makeNode(item, current.length)
+    next.position = nextPosition
+    const updated = [...current, next]
+    editDocument({ ...documentRef.current, nodes: updated })
+    setNodes(updated)
   }
 
   useEffect(() => {
@@ -1080,7 +1067,7 @@ function AppContent() {
 
     fetch(`${API_URL}/auth/me`, { headers: authHeaders() })
       .then(response => {
-        if (!response.ok) throw new Error('Session expired')
+        if (!response.ok) throw new UserError('Session expired')
         return response.json()
       })
       .then(setAuthUser)
@@ -1092,10 +1079,11 @@ function AppContent() {
     if (!board || !authReady || !authUser) return undefined
 
     const boardId = board.id
+    const sync = syncRef.current
     const token = getAccessToken()
 
     if (!token) {
-      setStatus('Authentication required for live collaboration.')
+      notify('Authentication required for live collaboration.')
       return undefined
     }
 
@@ -1108,6 +1096,7 @@ function AppContent() {
     }
 
     socket.onmessage = event => {
+      if (socketRef.current !== socket || syncRef.current !== sync) return
       try {
         const message = JSON.parse(event.data)
 
@@ -1135,33 +1124,87 @@ function AppContent() {
           const nextMessage = message.message
           const isOwnMessage = nextMessage.user_id === authUser.id
           setChatMessages(current => mergeChatMessages(current, [nextMessage]))
-          if (!isOwnMessage && !isChatOpen) {
-            setChatUnreadCount(current => current + 1)
+          if (!isOwnMessage) {
+            setChatVisibility(current => current.open
+              ? current
+              : { ...current, unread: current.unread + 1 })
           }
           return
         }
 
         if (message.type === 'member:role_changed' && message.user_id === authUser.id) {
-          openBoard(boardId)
+          setBoardRole(message.role)
+          if (message.role === 'viewer') {
+            setDataModelSession(null)
+            openBoard(boardId)
+          }
           return
         }
 
-        if (message.type === 'document:load' && message.document) {
-          const document = normalizeDocument(message.document)
-          setNodes(document.nodes)
-          setEdges(document.edges)
-          documentRef.current = document
-          dirtyRef.current = false
-          setStatus('Board loaded successfully.')
+        if (message.type === 'document:conflict') {
+          markBoardConflict()
           return
         }
 
-        if (message.type === 'document:update' && message.document) {
-          const document = normalizeDocument(message.document)
-          setNodes(document.nodes)
-          setEdges(document.edges)
-          documentRef.current = document
-          setStatus('Board updated by a teammate.')
+        const acknowledged = message.type === 'document:ack'
+        if (acknowledged && (!sync.inFlight || sync.conflicted)) return
+
+        if (acknowledged || ['document:load', 'document:update', 'document:saved'].includes(message.type)) {
+          if (message.type === 'document:load') sync.ready = true
+          if (sync.conflicted || (message.save_id && message.save_id === sync.saveId)) return
+          if (!acknowledged && message.revision <= sync.revision) {
+            sendPendingEdit()
+            return
+          }
+
+          if (!acknowledged && sync.inFlight) {
+            if (!sync.remote || sync.remote.revision < message.revision) sync.remote = message
+            return
+          }
+
+          const localBase = acknowledged ? sync.inFlight : sync.base
+          const snapshot = acknowledged && sync.remote?.revision > message.revision ? sync.remote : message
+          sync.inFlight = null
+          sync.remote = null
+          const nameChanged = typeof snapshot.name === 'string' && sync.name !== snapshot.name
+          const document = normalizeDocument(snapshot.document)
+          const pending = sync.queued ? boardEdits(localBase, sync.queued) : []
+          const merged = rebaseBoardEdits(pending, document)
+
+          if (!merged || (nameChanged && sync.localName !== sync.name)) {
+            markBoardConflict()
+            return
+          }
+          sync.base = document
+          sync.revision = snapshot.revision
+          sync.queued = pending.length ? merged : null
+          if (nameChanged) {
+            sync.name = snapshot.name
+            sync.localName = snapshot.name
+            setName(snapshot.name)
+          }
+          if (boardEdits(documentRef.current, merged).length) {
+            const nodes = reconcileCanvasNodes(documentRef.current.nodes, merged.nodes)
+            setNodes(nodes)
+            setEdges(merged.edges)
+            setEntities(merged.entities)
+            documentRef.current = { ...merged, nodes }
+          } else {
+            const { nodes, edges, entities } = documentRef.current
+            documentRef.current = { ...merged, nodes, edges, entities }
+          }
+          if (dirtyRef.current) {
+            writeStoredDraft(boardId, {
+              name: sync.localName, document: documentRef.current, revision: sync.revision,
+            })
+          }
+          sendPendingEdit()
+          return
+        }
+
+        if (message.type === 'error') {
+          if (sync.inFlight) markBoardConflict()
+          else notify(apiMessage(message.message, 'Could not sync this edit. Check your board and try again.'), 'error')
         }
       } catch (error) {
         console.error('Invalid WebSocket message:', error)
@@ -1169,12 +1212,17 @@ function AppContent() {
     }
 
     socket.onerror = () => {
-      setStatus('Live connection unavailable; changes can still be saved.')
+      notify('Live connection unavailable. You can still save your changes.', 'error')
     }
 
     socket.onclose = event => {
       console.log(`WebSocket disconnected for board ${boardId}`, event.code)
       if (socketRef.current !== socket) return
+      sync.ready = false
+      if (sync.inFlight) {
+        sync.queued ??= sync.inFlight
+        sync.inFlight = null
+      }
       if (event.code === 1008) {
         dirtyRef.current = false
         hydratedBoardRef.current = null
@@ -1184,10 +1232,14 @@ function AppContent() {
         setActiveMemberIds(new Set())
         setNodes([])
         setEdges([])
+        setEntities([])
         documentRef.current = emptyDocument
+        syncRef.current = null
+        setHasBoardConflict(false)
+        setBoards(current => current.filter(item => item.id !== boardId))
         window.history.replaceState({}, '', window.location.pathname)
-        setStatus('You do not have access to this board.')
-      }
+        notify('You do not have access to this board.', 'error')
+      } else if (!sync.conflicted) notify('Live connection unavailable. You can still save your changes.', 'error')
       if (socketRef.current === socket) socketRef.current = null
     }
 
@@ -1195,7 +1247,7 @@ function AppContent() {
       if (socketRef.current === socket) socketRef.current = null
       socket.close()
     }
-  }, [authReady, authUser, board, loadMembers, setEdges, setNodes])
+  }, [authReady, authUser, board, loadMembers, markBoardConflict, sendPendingEdit, setEdges, setNodes])
 
   useEffect(() => {
     if (!authReady || !authUser) return
@@ -1224,7 +1276,7 @@ function AppContent() {
     return (
       <main className="auth-page">
         <div className="auth-card loading-card">
-          <div className="brand"><span>ARCH</span>-BOARD</div>
+          <div className="product-name"><FiLayers aria-hidden="true" />ArchBoard</div>
           <p>Loading your workspace...</p>
         </div>
       </main>
@@ -1234,26 +1286,26 @@ function AppContent() {
   if (!authUser) {
     return (
       <main className="auth-page">
+        {toast}
         <section className="auth-card">
-          <div className="auth-kicker">Workspace for system thinkers</div>
-          <div className="brand"><span>ARCH</span>-BOARD</div>
-          <p className="auth-lead">Map your architecture, align your team, and leave with a working starting point.</p>
+          <div className="product-name"><FiLayers aria-hidden="true" />ArchBoard</div>
+          <h1>{authMode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
+          <p className="auth-lead">{authMode === 'login' ? 'Sign in to your architecture workspace.' : 'Design systems and collaborate with your team.'}</p>
 
           <div className="auth-tabs">
-            <button type="button" className={authMode === 'login' ? 'active' : ''} onClick={() => { setAuthMode('login'); setAuthError(''); setAuthSuccess('') }}>Sign in</button>
-            <button type="button" className={authMode === 'register' ? 'active' : ''} onClick={() => { setAuthMode('register'); setAuthError(''); setAuthSuccess('') }}>Register</button>
+            <button type="button" className={authMode === 'login' ? 'active' : ''} onClick={() => { setAuthMode('login'); setAuthError(''); setShowPassword(false) }}>Sign in</button>
+            <button type="button" className={authMode === 'register' ? 'active' : ''} onClick={() => { setAuthMode('register'); setAuthError(''); setShowPassword(false) }}>Sign up</button>
           </div>
 
-          {authSuccess && <p className="auth-success" role="status">{authSuccess}</p>}
 
-          <form onSubmit={submitAuth}>
+          <form onSubmit={submitAuth} onChange={() => setAuthError('')}>
             {authMode === 'register' && (
               <label>
                 Username
                 <input
                   value={authForm.username}
-                  onChange={event => { setAuthForm({ ...authForm, username: event.target.value }); setAuthSuccess('') }}
-                  placeholder="Your name"
+                  onChange={event => { setAuthForm({ ...authForm, username: event.target.value }) }}
+                  placeholder="Enter a username"
                   minLength="1"
                   maxLength="160"
                   required
@@ -1266,58 +1318,204 @@ function AppContent() {
               <input
                 type="email"
                 value={authForm.email}
-                onChange={event => { setAuthForm({ ...authForm, email: event.target.value }); setAuthSuccess('') }}
-                placeholder="you@company.com"
+                onChange={event => { setAuthForm({ ...authForm, email: event.target.value }) }}
+                placeholder="Enter your email"
                 maxLength="320"
                 required
               />
             </label>
 
-            <label>
-              Password
-              <input
-                type="password"
-                value={authForm.password}
-                onChange={event => { setAuthForm({ ...authForm, password: event.target.value }); setAuthSuccess('') }}
-                placeholder="8 or more characters"
-                minLength="8"
-                maxLength="128"
-                required
-              />
-            </label>
+            <div className="auth-password">
+              <label htmlFor="auth-password">Password</label>
+              <div className="auth-password-input">
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                  value={authForm.password}
+                  onChange={event => {
+                    const password = event.target.value
+                    setAuthForm(current => ({ ...current, password }))
+                    if (!password) setShowPassword(false)
+                  }}
+                  placeholder="Enter your password"
+                  minLength={authMode === 'register' ? 8 : undefined}
+                  maxLength="128"
+                  required
+                />
+                {authForm.password && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(visible => !visible)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <FiEyeOff aria-hidden="true" /> : <FiEye aria-hidden="true" />}
+                  </button>
+                )}
+              </div>
+            </div>
 
+            
+            {authError && <div className="auth-error" role="alert">{authError}</div>}
             <button className="primary auth-submit" type="submit">
               {authMode === 'login' ? 'Sign in' : 'Create account'}
             </button>
           </form>
 
-          {authError && <p className="auth-error">{authError}</p>}
         </section>
       </main>
     )
   }
 
+  const sidebarVisible = Boolean(board) && sidebarOpen
+
   return (
-    <main className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-lockup">
-          <div className="brand-mark">A</div>
-          <div>
-            <div className="brand"><span>ARCH</span>-BOARD</div>
-            <div className="workspace-label">ARCHITECTURE WORKSPACE</div>
+    <main className={sidebarVisible ? 'app-shell' : 'app-shell sidebar-collapsed'}>
+      {!hasBoardConflict && toast}
+      <header className="topbar">
+        <div className="topbar-left">
+          <div className="topbar-brand">
+            {board && (
+              <button
+                className="theme-toggle sidebar-toggle"
+                type="button"
+                aria-controls="workspace-sidebar"
+                aria-expanded={sidebarOpen}
+                aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+                title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+                onClick={() => {
+                  setMemberMenuUserId(null)
+                  setSidebarOpen(open => !open)
+                }}
+              >
+                <FiSidebar aria-hidden="true" />
+              </button>
+            )}
+            <div className="product-name"><FiLayers aria-hidden="true" />ArchBoard</div>
+
+          </div>
+          {board && (
+            <div className="board-title">
+              <span className="eyebrow">Board name</span>
+              <input
+                value={name}
+                readOnly={isViewer}
+                onChange={event => {
+                  const sync = syncRef.current
+                  if (!sync) return
+                  sync.localName = event.target.value
+                  dirtyRef.current = true
+                  setName(sync.localName)
+                }}
+                aria-label="Board name"
+              />
+            </div>
+          )}
+
+          <div className="topbar-board-actions">
+            <button className="secondary" type="button" onClick={openCreateBoard} title="New board" aria-label="New board">
+              <FiPlus aria-hidden="true" />
+              <span>New board</span>
+            </button>
+            <select
+              className="board-picker"
+              value={board?.id || ''}
+              onChange={event => handleBoardSelection(event.target.value)}
+              aria-label="Select a board"
+            >
+              <option value="" disabled>Select a board</option>
+              {boards.map(savedBoard => (
+                <option key={savedBoard.id} value={savedBoard.id}>{savedBoard.name}</option>
+              ))}
+            </select>
+
+            {board && isOwner && <button className="secondary board-delete" title="Delete board" aria-label="Delete board" onClick={requestDeleteBoard}><FiTrash2 aria-hidden="true" /></button>}
+            {board && !isViewer && <button className="secondary" title="Data model" aria-label="Data model" onClick={() => setDataModelSession({
+              boardId: board.id, document: documentRef.current,
+            })}><FiDatabase aria-hidden="true" /><span>Data model</span></button>}
+            {board && !isViewer && <button className="secondary generate-button" title="Generate code" aria-label="Generate code" onClick={createBoilerplate}><FiCode aria-hidden="true" /><span>Generate code</span></button>}
+            {board && isViewer && <button className="secondary generate-button" title="Download code" aria-label="Download code" onClick={downloadBoilerplate}><FiDownload aria-hidden="true" /><span>Download code</span></button>}
+            {board && !isViewer && !hasBoardConflict && (
+              <button className="primary" onClick={saveBoard} title="Save changes" aria-label="Save changes"><FiSave aria-hidden="true" /><span>Save changes</span></button>
+            )}
           </div>
         </div>
 
-        <p className="subtitle">Design the system. Generate the starting point.</p>
+        <div className="topbar-account-actions">
+          <details
+            className="profile-menu"
+            onBlur={event => {
+              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Escape') event.currentTarget.open = false
+            }}
+          >
+            <summary className="profile-trigger" aria-label="Open profile menu">
+              <span className="avatar">{authUser.username.slice(0, 1).toUpperCase()}</span>
+            </summary>
+            <div className="profile-dropdown">
+              <div className="profile-dropdown-heading">
+                <span className="avatar profile-avatar" aria-hidden="true">
+                  {authUser.username.slice(0, 1).toUpperCase()}
+                </span>
+                <div>
+                  <strong>{authUser.username}</strong>
+                  <span>{authUser.email}</span>
+                </div>
+              </div>
+              <label className="profile-preference">
+                <FiMoon aria-hidden="true" />
+                <span>Dark mode</span>
+                <input
+                  role="switch"
+                  type="checkbox"
+                  checked={theme === 'dark'}
+                  onChange={event => setTheme(event.target.checked ? 'dark' : 'light')}
+                />
+              </label>
+              <label className="profile-preference">
+                <FiActivity aria-hidden="true" />
+                <span>Edge animation</span>
+                <input
+                  role="switch"
+                  type="checkbox"
+                  checked={animateEdges}
+                  onChange={event => setAnimateEdges(event.target.checked)}
+                />
+              </label>
+              <button className="profile-signout" type="button" onClick={logout}>
+                <FiLogOut aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            </div>
+          </details>
+        </div>
+      </header>
 
-        {board && (
+      <aside
+        className="sidebar"
+        id="workspace-sidebar"
+        hidden={!sidebarVisible}
+        onScroll={() => setMemberMenuUserId(null)}
+      >
+        <div className="library-tabs" role="group" aria-label="Sidebar view">
+          <button type="button" aria-pressed={sidebarPanel === 'components'} onClick={() => { setSidebarPanel('components'); setMemberMenuUserId(null) }}>
+            <FiLayers aria-hidden="true" /> Components
+          </button>
+          <button type="button" aria-pressed={sidebarPanel === 'members'} onClick={() => setSidebarPanel('members')}>
+            <FiUsers aria-hidden="true" /> Members
+          </button>
+        </div>
+        {board && sidebarPanel === 'members' && (
           <section className="members-panel" aria-labelledby="members-heading">
             <div className="members-panel-heading">
               <h2 id="members-heading">Board members</h2>
             </div>
             <p className="members-summary">
-              {members.length} {members.length === 1 ? 'member' : 'members'}
-              {activeMemberIds.size > 0 && ` · ${activeMemberIds.size} active`}
+              {members.length} {members.length === 1 ? 'Member' : 'Members'}
+              {activeMemberIds.size > 0 && ` · ${activeMemberIds.size} Online`}
             </p>
 
             {members.length > 0 ? (
@@ -1332,7 +1530,7 @@ function AppContent() {
                         <span className="member-role">{member.role}</span>
                         <span className="member-presence">
                           <i className={isActive ? 'presence-dot is-active' : 'presence-dot'} />
-                          {isActive ? 'Active now' : 'Offline'}
+                          {isActive ? 'Online' : 'Offline'}
                         </span>
                       </div>
                       {isOwner && member.role !== 'owner' && (
@@ -1407,12 +1605,12 @@ function AppContent() {
                   id="member-email"
                   type="email"
                   value={memberEmail}
-                  onChange={event => { setMemberEmail(event.target.value); setMemberError(''); setMemberSuccess('') }}
+                  onChange={event => { setMemberEmail(event.target.value) }}
                   placeholder="Member email"
                   disabled={memberLoading}
                   required
                 />
-                <select value={memberRole} onChange={event => setMemberRole(event.target.value)} disabled={memberLoading}>
+                <select aria-label="New member role" value={memberRole} onChange={event => setMemberRole(event.target.value)} disabled={memberLoading}>
                   <option value="editor">Editor</option>
                   <option value="viewer">Viewer</option>
                 </select>
@@ -1422,18 +1620,18 @@ function AppContent() {
               </form>
             )}
 
-            {memberError && <p className="member-feedback is-error">{memberError}</p>}
-            {memberSuccess && <p className="member-feedback is-success">{memberSuccess}</p>}
           </section>
         )}
 
-        <div className="catalog-heading">
-          <span>Component library</span>
-        </div>
-
-        <div className="component-categories">
-          {nodeCatalog.map(section => (
-            <details className="component-category" key={section.group}>
+        {sidebarPanel === 'components' && (
+          <div className="component-categories">
+            <label className="component-search">
+              <FiSearch aria-hidden="true" />
+              <input type="search" aria-label="Search components" placeholder="Search components" value={componentSearch} onChange={event => setComponentSearch(event.target.value)} />
+            </label>
+            {!catalog.length && <p className="catalog-empty">No components found. Try a different name.</p>}
+          {catalog.map(section => (
+            <details className="component-category" key={section.group + Boolean(componentSearch.trim())} open>
               <summary>
                 <span>{section.group}</span>
                 <span className="component-category-chevron" aria-hidden="true" />
@@ -1443,7 +1641,10 @@ function AppContent() {
                   <button
                     className="node-button"
                     key={item.technology}
-                    onClick={() => addNode(item)}
+                    onClick={() => {
+                      addNode(item)
+                      if (window.matchMedia('(max-width: 760px)').matches) setSidebarOpen(false)
+                    }}
                     onDragStart={event => {
                       event.dataTransfer.setData('application/archboard-component', JSON.stringify(item))
                       event.dataTransfer.effectAllowed = 'copy'
@@ -1452,102 +1653,20 @@ function AppContent() {
                     disabled={!board || isViewer}
                     title={isViewer ? 'Viewers cannot add components' : 'Click or drag onto the board'}
                   >
+                    <span className="component-library-icon" aria-hidden="true">
+                      <TechnologyIcon technology={item.technology} />
+                    </span>
                     <span>{item.label}</span>
-                    <small>{item.kind}</small>
                   </button>
                 ))}
               </div>
             </details>
           ))}
-        </div>
+          </div>
+        )}
       </aside>
 
       <section className="workspace">
-        <header className="topbar">
-          <div className="topbar-left">
-            {board && (
-              <div className="board-title">
-                <span className="eyebrow">CURRENT BOARD</span>
-                <input
-                  value={name}
-                  readOnly={isViewer}
-                  onChange={event => { dirtyRef.current = true; setName(event.target.value) }}
-                  aria-label="Board name"
-                />
-              </div>
-            )}
-
-            <div className="topbar-board-actions">
-              <select
-                className="board-picker"
-                value={board?.id || ''}
-                onChange={event => {
-                  const nextSelection = event.target.value
-                  if (nextSelection === 'new-board') {
-                    openCreateBoard()
-                    return
-                  }
-                  handleBoardSelection(nextSelection)
-                }}
-                aria-label="Select a board or create a new one"
-              >
-                <option value="" disabled>Select a board</option>
-                <option value="new-board">+ New board</option>
-                {boards.map(savedBoard => (
-                  <option key={savedBoard.id} value={savedBoard.id}>{savedBoard.name}</option>
-                ))}
-              </select>
-
-              {board && isOwner && <button className="secondary danger-button" onClick={requestDeleteBoard}><FiTrash2 aria-hidden="true" /><span>Delete board</span></button>}
-              {board && !isViewer && <button className="secondary generate-button" onClick={createBoilerplate}><FiCode aria-hidden="true" /><span>Generate code</span></button>}
-              {board && isViewer && <button className="secondary generate-button" onClick={downloadBoilerplate}><FiDownload aria-hidden="true" /><span>Download boilerplate</span></button>}
-              {board && !isViewer && <button className="primary" onClick={saveBoard}>Save changes</button>}
-            </div>
-          </div>
-
-          <div className="topbar-account-actions">
-            <details
-              className="profile-menu"
-              onKeyDown={event => {
-                if (event.key === 'Escape') event.currentTarget.open = false
-              }}
-            >
-              <summary className="profile-trigger" aria-label="Open profile menu">
-                <span className="avatar">{authUser.username.slice(0, 1).toUpperCase()}</span>
-                <span className="profile-trigger-copy">
-                  <strong>{authUser.username}</strong>
-                  <small>Account</small>
-                </span>
-                <FiChevronDown aria-hidden="true" />
-              </summary>
-              <div className="profile-dropdown">
-                <div className="profile-dropdown-heading">
-                  <span className="avatar profile-avatar" aria-hidden="true">
-                    {authUser.username.slice(0, 1).toUpperCase()}
-                  </span>
-                  <div>
-                    <strong>{authUser.username}</strong>
-                    <span>{authUser.email}</span>
-                  </div>
-                </div>
-                <button className="profile-signout" type="button" onClick={logout}>
-                  <FiLogOut aria-hidden="true" />
-                  <span>Sign out</span>
-                </button>
-              </div>
-            </details>
-
-            <button
-              className="theme-toggle"
-              onClick={() => setTheme(current => current === 'dark' ? 'light' : 'dark')}
-              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            >
-              {theme === 'dark' ? <FiSun aria-hidden="true" /> : <FiMoon aria-hidden="true" />}
-            </button>
-          </div>
-        </header>
-
         <div
           ref={canvasWrapRef}
           className="canvas-wrap"
@@ -1571,6 +1690,7 @@ function AppContent() {
               addNode(item, screenToFlowPosition({ x: event.clientX, y: event.clientY }))
             } catch (error) {
               console.error('Could not add dropped component:', error)
+              notify('Could not add the dropped component.', 'error')
             }
           }}
         >
@@ -1580,7 +1700,7 @@ function AppContent() {
             connectionMode={ConnectionMode.Loose}
             nodeTypes={nodeTypes}
             nodes={nodesWithConnectedHandles}
-            edges={edges}
+            edges={displayEdges}
             onNodesChange={handleNodesChange}
             onEdgesChange={handleEdgesChange}
             onConnect={onConnect}
@@ -1595,7 +1715,7 @@ function AppContent() {
             fitView
           >
             <Background gap={24} size={1.5} />
-            <Controls showFitView={false} showInteractive={false} />
+            {board && <Controls showFitView showInteractive={false} />}
           </ReactFlow>
 
           {!board && (
@@ -1613,21 +1733,14 @@ function AppContent() {
               className={`secondary chat-toggle ${isChatOpen ? 'is-active' : ''} ${chatUnreadCount > 0 ? 'has-unread' : ''}`}
               type="button"
               onClick={() => {
-                setIsChatOpen(open => {
-                  const nextOpen = !open
-                  if (nextOpen) {
-                    setChatUnreadCount(0)
-                    chatShouldAutoScrollRef.current = true
-                  }
-                  return nextOpen
-                })
+                chatShouldAutoScrollRef.current = true
+                setChatVisibility(current => ({ open: !current.open, unread: 0 }))
               }}
-              aria-label={`Group chat${chatUnreadCount > 0 ? `, ${chatUnreadCount} unread messages` : ''}`}
+              aria-label={`Board chat${chatUnreadCount > 0 ? `, ${chatUnreadCount} unread messages` : ''}`}
               aria-expanded={isChatOpen}
               aria-controls="board-chat-panel"
             >
               <FiMessageCircle className="chat-toggle-icon" aria-hidden="true" />
-              <span>Group chat</span>
               {chatUnreadCount > 0 && (
                 <span className="chat-unread-count" aria-label={`${chatUnreadCount} unread messages`}>
                   {chatUnreadCount > 99 ? '99+' : chatUnreadCount}
@@ -1640,17 +1753,20 @@ function AppContent() {
               className="chat-panel"
               id="board-chat-panel"
               role="dialog"
-              aria-label={`${board.name} group chat`}
+              aria-label={`Board chat: ${board.name}`}
             >
               <header className="chat-header">
-                <h2>Group chat</h2>
+                <div className="conversation-title">
+                  <h2>Board chat</h2>
+                  <span>{activeMemberIds.size} online</span>
+                </div>
                 <button
                   className="chat-close"
                   type="button"
-                  onClick={() => setIsChatOpen(false)}
-                  aria-label="Close group chat"
+                  onClick={() => setChatVisibility({ open: false, unread: 0 })}
+                  aria-label="Close board chat"
                 >
-                  ×
+                  <FiX aria-hidden="true" />
                 </button>
               </header>
 
@@ -1668,8 +1784,7 @@ function AppContent() {
                   <p className="chat-state">Loading conversation...</p>
                 )}
                 {chatError && (
-                  <div className="chat-load-error" role="alert">
-                    <span>{chatError}</span>
+                  <div className="chat-load-error">
                     <button type="button" onClick={() => setChatReloadKey(current => current + 1)}>
                       Retry
                     </button>
@@ -1734,21 +1849,21 @@ function AppContent() {
                       event.currentTarget.form.requestSubmit()
                     }
                   }}
-                  placeholder="Message board members..."
+                  placeholder="Write a message..."
                   maxLength={2000}
-                  rows={2}
+                  rows={1}
                   disabled={isChatSending}
                 />
                 <button
                   className="primary chat-send"
                   type="submit"
                   disabled={isChatSending || !chatDraft.trim()}
-                  aria-label="Send message"
+                  aria-label={isChatSending ? "Sending message" : "Send message"}
+                  title="Send message"
                 >
-                  {isChatSending ? 'Sending...' : 'Send'}
+                  <FiSend size={19} aria-hidden="true" />
                 </button>
               </form>
-              <p className="chat-hint">Enter to send · Shift + Enter for a new line</p>
             </section>
           )}
         </div>
@@ -1776,7 +1891,7 @@ function AppContent() {
                   aria-label={boilerplateCollapsed ? 'Expand generated project' : 'Hide generated files'}
                   title={boilerplateCollapsed ? 'Expand generated files' : 'Hide generated files'}
                 >
-                  {boilerplateCollapsed ? <FiChevronUp aria-hidden="true" /> : <FiChevronDown aria-hidden="true" />}
+                  {boilerplateCollapsed ? <FiChevronDown aria-hidden="true" /> : <FiChevronUp aria-hidden="true" />}
                   <span>{boilerplateCollapsed ? 'Show files' : 'Hide files'}</span>
                 </button>
 
@@ -1802,6 +1917,27 @@ function AppContent() {
 
             {!boilerplateCollapsed && (
               <div className="boilerplate-files">
+                {boilerplate.entities?.length > 0 && (
+                  <section className="generated-data-model" aria-label="Generated data model">
+                    <strong size="lg">Data model</strong>
+                    <div className="generated-entity-list">
+                      {boilerplate.entities.map(entity => (
+                        <div className="generated-entity" key={entity.name}>
+                          <strong>{entity.name}</strong>
+                          <span>{entity.fields.map(field => `${field.name}: ${field.type}`).join(' · ') || 'ID only'}</span>
+                          <small>{Object.entries(entity.operations || {}).filter(([, enabled]) => enabled).map(([operation]) => operation).join(', ') || 'No CRUD routes selected'}</small>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {visibleGenerationDiagnostics.length > 0 && (
+                  <ul className="generation-diagnostics" aria-label="Generation notes">
+                    {visibleGenerationDiagnostics.map((diagnostic, index) => (
+                      <li className={`diagnostic-${diagnostic.severity}`} key={`${diagnostic.code}-${index}`}>{diagnostic.message}</li>
+                    ))}
+                  </ul>
+                )}
                 <div className="boilerplate-files-heading">
                   <span>Project Structure Preview </span>
                   <span>{Object.keys(boilerplate.files).length} Files Generated </span>
@@ -1819,10 +1955,6 @@ function AppContent() {
           </section>
         )}
 
-        <footer className="status">
-          <span className={board ? 'online-dot' : 'offline-dot'} />
-          {status}
-        </footer>
       </section>
 
       {isCreateBoardOpen && (
@@ -1842,12 +1974,11 @@ function AppContent() {
                 autoFocus
                 maxLength={160}
                 value={createBoardName}
-                onChange={event => { setCreateBoardName(event.target.value); setCreateBoardError('') }}
+                onChange={event => { setCreateBoardName(event.target.value) }}
                 placeholder="e.g. Customer platform"
                 disabled={isCreatingBoard}
                 required
               />
-              {createBoardError && <p className="create-board-error" role="alert">{createBoardError}</p>}
               <div className="create-board-actions">
                 <button
                   className="secondary"
@@ -1866,29 +1997,24 @@ function AppContent() {
         </div>
       )}
 
-      {isEmptyBoardDialogOpen && (
-        <div className="create-board-backdrop">
-          <section
-            className="create-board-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="empty-board-title"
-            aria-describedby="empty-board-message"
-          >
-            <h2 id="empty-board-title">Board is empty</h2>
-            <p id="empty-board-message">Add at least one component to this board before generating boilerplate.</p>
-            <div className="create-board-actions">
-              <button
-                className="primary"
-                type="button"
-                autoFocus
-                onClick={() => setIsEmptyBoardDialogOpen(false)}
-              >
-                Got it
-              </button>
-            </div>
-          </section>
-        </div>
+      {dataModelSession && dataModelSession.boardId === board?.id && (
+        <DataModelDialog
+          entities={dataModelSession.document.entities}
+          onError={message => notify(message, 'error')}
+          onClose={() => setDataModelSession(null)}
+          onSave={nextEntities => {
+            if (isViewer || !board) return 'You no longer have permission to edit this board.'
+            const base = dataModelSession.document
+            const edits = boardEdits(base, { ...base, entities: nextEntities })
+            const nextDocument = rebaseBoardEdits(edits, documentRef.current)
+            if (!nextDocument) return 'A teammate changed the same entity. Your draft is still here; copy your changes before reopening the data model.'
+            editDocument(nextDocument)
+            setEntities(nextDocument.entities)
+            setDataModelSession(null)
+            setBoilerplate(null)
+            notify('Data model updated. Save changes to keep it.')
+          }}
+        />
       )}
 
       {editingMember && (
@@ -1908,9 +2034,8 @@ function AppContent() {
           >
             <div className="member-modal-header">
               <div>
-                <span className="eyebrow">BOARD ACCESS</span>
                 <h2 id="change-member-role-title">Change member role</h2>
-                <p>Update access for <strong>{editingMember.username}</strong>.</p>
+                <p>Choose what <strong>{editingMember.username}</strong> can do on this board.</p>
               </div>
               <button
                 className="modal-close"
@@ -1919,7 +2044,7 @@ function AppContent() {
                 disabled={updatingMemberRoleId === editingMember.user_id}
                 aria-label="Close"
               >
-                ×
+                <FiX aria-hidden="true" />
               </button>
             </div>
             <form
@@ -1937,11 +2062,11 @@ function AppContent() {
                   onChange={event => setSelectedMemberRole(event.target.value)}
                   disabled={updatingMemberRoleId === editingMember.user_id}
                 >
-                  <option value="editor">Editor — can edit the board</option>
-                  <option value="viewer">Viewer — can view the board</option>
+                  <option value="editor">Editor</option>
+                  <option value="viewer">Viewer</option>
                 </select>
               </label>
-              {memberError && <p className="member-error" role="alert">{memberError}</p>}
+              <p className="role-help">{selectedMemberRole === 'editor' ? 'Editors can change the diagram and data model.' : 'Viewers can explore the board but cannot edit it.'}</p>
               <div className="member-modal-actions">
                 <button
                   className="secondary"
@@ -1960,6 +2085,27 @@ function AppContent() {
         </div>
       )}
 
+      {board && hasBoardConflict && (
+        <dialog ref={draftDialogRef} className="app-dialog draft-dialog" aria-labelledby="draft-title" aria-describedby="draft-message"
+          onCancel={event => event.preventDefault()}>
+          {toast}
+          <h2 id="draft-title">Unsaved draft</h2>
+          <p id="draft-message">This board changed elsewhere. Loading the latest version will discard your local draft.</p>
+          <div className="app-dialog-actions">
+            <button className="secondary" onClick={() => {
+              const draft = { name, document: documentRef.current, revision: syncRef.current.revision }
+              const url = URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' }))
+              const link = document.createElement('a')
+              link.href = url
+              link.download = 'archboard-draft.json'
+              link.click()
+              setTimeout(() => URL.revokeObjectURL(url), 0)
+            }}>Download draft</button>
+            <button className="secondary" disabled={isViewer} onClick={downloadBoilerplate}>Generate code</button>
+            <button className="danger-button" onClick={() => openBoard(board.id, true)}>Load latest</button>
+          </div>
+        </dialog>
+      )}
       <AppDialog
         dialog={appDialog}
         onClose={() => setAppDialog(null)}

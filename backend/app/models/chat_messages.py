@@ -10,7 +10,14 @@ from app.models.base import Base
 
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
-    __table_args__ = (Index("ix_chat_messages_board_created", "board_id", "created_at"),)
+    __table_args__ = (
+        Index(
+            "ix_chat_messages_board_created",
+            "board_id",
+            "created_at",
+            "id",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     board_id: Mapped[uuid.UUID] = mapped_column(

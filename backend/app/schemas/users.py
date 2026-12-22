@@ -10,7 +10,7 @@ class UserCreate(BaseModel):
 
 class UserLogin(BaseModel):
     email: str = Field(min_length=1, max_length=320)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class UserRead(BaseModel):

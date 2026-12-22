@@ -1,115 +1,83 @@
 # ARCH-BOARD
 
-> A real-time collaborative whiteboard for designing application architecture visually and generating boilerplate code from the architecture.
+ARCH-BOARD is a real-time collaborative whiteboard for designing application architecture and generating starter project boilerplate from the design.
 
-ARCH-BOARD helps developer teams sketch an application architecture using a drag-and-drop canvas. Developers can place frontend, backend, database, Redis, message queue, and storage components, connect them with edges, collaborate live, save boards to PostgreSQL, chat with collaborators, and generate downloadable project boilerplate from the architecture.
+Users can place technology components on a canvas, connect them, model application entities, collaborate with other board members, and download a generated project.
 
----
+## Features
 
-## ✨ Features
+- Drag-and-drop architecture canvas built with React Flow.
+- Frontend, backend, database, cache, queue, and object-storage components.
+- User registration, login, JWT authentication, and owner/editor/viewer board roles.
+- Real-time board editing over WebSockets.
+- Redis Pub/Sub for synchronization between multiple API workers.
+- Presence indicators and board group chat, with chat history stored in PostgreSQL.
+- Revision-aware saves and conflict detection for concurrent edits.
+- Browser `sessionStorage` drafts for edits that have not reached the server.
+- Data-model editor for entities, fields, and selected CRUD operations.
+- Boilerplate generation for FastAPI, Django, Express, and Spring Boot backends.
+- Downloadable generated project archives with framework-specific models and CRUD routes where supported.
+- Light and dark themes.
 
-### 🧩 Visual Architecture Design
-- Drag-and-drop architecture components onto a whiteboard.
-- Connect components using edges to represent communication and dependencies.
-- Edit and organize application architecture visually.
+## Technology stack
 
-### 👥 Real-Time Collaboration
-- Multiple users can work on the same board simultaneously.
-- Real-time board updates are delivered using **WebSockets**.
-- Redis stores the latest live board document for active collaboration, with a one-hour TTL.
-- When a new client connects, it first receives Redis live state or falls back to the board saved in PostgreSQL.
-- Presence updates show which board members are currently active.
-- Redis Pub/Sub distributes live updates across FastAPI instances.
-- Owners and editors can update the board; viewers have read-only access.
-- A user's stale local state is not pushed automatically on reconnect, preventing an old client from overwriting another user's newer changes.
-- Board members can use a real-time group chat; messages are saved in PostgreSQL and the latest 100 messages load when chat opens.
+| Area | Technology |
+| --- | --- |
+| Frontend | React 18, Vite, React Flow, React Icons |
+| Backend | Python, FastAPI, Uvicorn |
+| Persistence | PostgreSQL, SQLAlchemy async, asyncpg |
+| Real-time services | WebSockets, Redis Pub/Sub |
+| Authentication | JWT, Passlib, bcrypt |
+| Code generation | Jinja2 templates and ZIP archives |
 
-### 💾 Board Management
-- Create new architecture boards.
-- Load existing boards.
-- Save board changes to PostgreSQL.
-- Unsaved node and edge changes are kept temporarily in Redis and browser `sessionStorage` drafts.
-- A successful save commits board data to PostgreSQL and clears the temporary Redis live document and browser draft.
-- Switching boards preserves the current unsaved draft before opening another board.
-- If Redis live state is unavailable or expired, reopening a board loads the last PostgreSQL saved version.
-- Delete boards without requiring a page reload.
-- The board dropdown updates immediately after deletion.
-
-
-### 🔐 Authentication
-- Registration and login with secure password hashing.
-- JWT access tokens protect REST endpoints.
-- JWT query-token authentication protects board WebSockets.
-- Owner, editor, and viewer roles control board permissions.
-- Owners can manage board membership and delete boards.
-
-### ⚙️ Boilerplate Generation
-- Generate basic project boilerplate from the architecture represented on the board.
-- Generated files are based on technologies placed on the canvas, including FastAPI, Django, PostgreSQL, MySQL, MongoDB, Redis, and RabbitMQ.
-- The generated-project preview shows included files and the project structure.
-- Boilerplate can also be downloaded as an archive.
-
-### 🎨 Interface
-- Dedicated light and dark themes.
-- React Flow canvas controls for editing and navigating architecture diagrams.
-- Technology icons and labels for frontend, backend, database, cache, queue, and storage components.
-- Board dialogs, member management, group chat, and generated-project preview panels.
-
-## 📁 Project Structure
-
-A typical project structure is:
+## Repository structure
 
 ```text
 ARCH-BOARD/
-│
-├── backend/
-│   ├── app/
-│   │   ├── routes/
-│   │   ├── schemas/
-│   │   ├── core/
-│   │   ├── models/
-│   │   ├── __init__.py
-│   │   ├── boilerplate.py
-│   │   ├── config.py
-│   │   ├── database.py
-│   │   ├── main.py
-│   │   └── realtime.py
-│
-├── frontend/
-│   ├── dist/
-│   ├── node_modules/
-│   ├── src/
-│   │   ├── App.jsx
-│   │   ├── catalog.js
-│   │   ├── main.jsx
-│   │   └── styles.css
-│   ├── index.html
-│   ├── package-lock.json
-│   ├── package.json
-│   └── vite.config.js
-│
-├── .venv/
-├── .env
-├── .gitignore
-├── requirements.txt
-├── architecture.md
+├── backend/app/
+│   ├── core/             # Security, dependencies, and Redis client
+│   ├── models/           # SQLAlchemy models
+│   ├── routes/           # Authentication and board APIs
+│   ├── schemas/          # Pydantic request/response models
+│   ├── templates/        # Boilerplate-generation templates
+│   └── main.py           # FastAPI application
+├── frontend/src/         # React application
+├── frontend/test/        # Node test runner tests
+├── tests/                # Python unit and integration tests
+├── architecture.md       # Architecture notes
+├── architecture-diagram.md
+├── requirements.txt      # Python dependencies
+├── userguide.md          # End-user guide
 └── README.md
 ```
 
----
+## Prerequisites
 
-## 🚀 Getting Started
+- Python 3.11 or newer.
+- Node.js 18 or newer and npm.
+- PostgreSQL running locally or an accessible PostgreSQL instance.
+- Redis running locally or an accessible Redis instance.
 
-### 1. Clone the repository
+## Quick start
 
-```bash
-git clone <your-repository-url>
-cd ARCH-BOARD
+### 1. Configure the backend
+
+Create a `.env` file in the repository root. The backend loads this file automatically.
+
+```env
+DATABASE_URL=postgresql+asyncpg://postgres:password@localhost:5432/archboard
+JWT_SECRET_KEY=replace-with-a-long-random-secret
+JWT_ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=60
+REDIS_HOST=127.0.0.1
+CORS_ORIGINS=http://localhost:5173
 ```
 
-### 2. Backend Setup
+`DATABASE_URL` and `JWT_SECRET_KEY` are required. `JWT_ALGORITHM` and `ACCESS_TOKEN_EXPIRE_MINUTES` have defaults. `CORS_ORIGINS` accepts a comma-separated list.
 
-Create and activate a virtual environment:
+### 2. Install and run the backend
+
+From the repository root:
 
 ```bash
 python -m venv .venv
@@ -117,8 +85,8 @@ python -m venv .venv
 
 Windows:
 
-```bash
-.\.venv\Scripts\activate
+```powershell
+.\.venv\Scripts\Activate.ps1
 ```
 
 macOS/Linux:
@@ -127,66 +95,58 @@ macOS/Linux:
 source .venv/bin/activate
 ```
 
-Install dependencies:
+Install dependencies and start the API:
 
 ```bash
 pip install -r requirements.txt
-```
-
-### 3. Configure Environment Variables
-
-Create a `.env` file for the backend configuration.
-
-Example:
-
-```env
-DATABASE_URL=postgresql+asyncpg://<username>:<password>@<host>:<port>/<database>
-REDIS_HOST=<redis-host>
-JWT_SECRET_KEY=<strong-random-secret>
-JWT_ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=60
-CORS_ORIGINS=http://localhost:5173
-```
-
-Add any other environment variables required by your authentication/configuration setup.
-
-### 4. Start the Backend
-
-From the project root, enter the backend directory and run FastAPI:
-
-```bash
 cd backend
 uvicorn app.main:app --reload
 ```
 
-### 5. Start the Frontend
+The API is available at `http://localhost:8000`; interactive API documentation is at `http://localhost:8000/docs`.
 
-In a separate terminal, enter the frontend directory and install dependencies:
+### 3. Install and run the frontend
+
+In a second terminal:
 
 ```bash
 cd frontend
 npm install
-```
-
-Start the development server:
-
-```bash
 npm run dev
 ```
 
-Open the frontend URL shown by your development server.
+The Vite development server normally runs at `http://localhost:5173`.
 
+For a different API host, create `frontend/.env` with:
 
----
+```env
+VITE_API_URL=http://localhost:8000
+VITE_WS_URL=ws://localhost:8000
+```
 
-## 📄 License
+## Testing
 
-Add your preferred license here, such as MIT.
+Backend tests:
 
----
+```bash
+python -m unittest discover -s tests -p "test*.py"
+```
 
-## 👨‍💻 Project
+Frontend tests:
 
-**ARCH-BOARD — Collaborative Architecture Whiteboard**
+```bash
+cd frontend
+npm test
+```
 
-Built to make application architecture design more visual, collaborative, and developer-friendly.
+Create a production frontend build with `npm run build` from `frontend/`.
+
+## Additional documentation
+
+- [User guide](./userguide.md) explains the board workflow and collaboration features.
+- [Architecture notes](./architecture.md) describe the application design.
+- [Architecture diagram](./architecture-diagram.md) documents the main service relationships.
+
+## License
+
+No license has been selected yet.

@@ -16,3 +16,7 @@ Light mode (redesigned)-html
 Dark mode-html
 architecture.md
 architecture-diagram.md
+benchmark_features.py
+test_features.py
+tests/*
+frontend/test

@@ -1,0 +1,5 @@
+from os import getenv
+
+SECRET_KEY = getenv('DJANGO_SECRET_KEY', 'change-me-in-env')
+DEBUG = getenv('DEBUG', 'true').lower() == 'true'
+ROOT_URLCONF = 'config.urls'
